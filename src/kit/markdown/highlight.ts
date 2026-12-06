@@ -13,11 +13,13 @@
  * @module kit/markdown/highlight
  */
 
+/** What `highlightLine` carries from one line to the next. */
 export interface LineState {
   /** The opening fence (``` or ~~~…) while inside a code block. */
   fence: string | null;
 }
 
+/** The state before the first line. */
 export const START_STATE: LineState = { fence: null };
 
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -33,7 +35,7 @@ const TABLE_DIVIDER = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 /** Inline tokens, longest first. Each alternative's whole match is one token. */
 const INLINE = /(`+)[\s\S]*?\1|!?\[[^\]\n]*\]\([^)\n]*\)|<(?:https?|mailto):[^\s<>]+>|(\*\*|__)(?=\S)[\s\S]*?\S\2|~~(?=\S)[\s\S]*?\S~~|(?<![\w*])\*(?=\S)[^*\n]*?\S\*(?!\*)|(?<!\w)_(?=\S)[^_\n]*?\S_(?!\w)|\\[\\`*_{}[\]()#+\-.!~|<>]/g;
 
-/** Highlight inline Markdown. */
+/** Highlight inline Markdown (code, links, emphasis, strikethrough, escapes) as HTML with `md-*` spans. */
 export function highlightInline(text: string): string {
   let out = '';
   let last = 0;
@@ -63,8 +65,20 @@ export function highlightInline(text: string): string {
   return out + esc(text.slice(last));
 }
 
-/** Highlight one line, given the state after the previous line. */
-export function highlightLine(line: string, state: LineState): { html: string; state: LineState } {
+/**
+ * Highlight one line, given the state after the previous line.
+ * @param line - The line, without its newline.
+ * @param state - The state the previous line returned, or `START_STATE` for the first.
+ */
+export function highlightLine(
+  line: string,
+  state: LineState,
+): {
+  /** The line as HTML: its text, escaped and wrapped in `md-*` spans. */
+  html: string;
+  /** The state to pass to the next line. */
+  state: LineState;
+} {
   if (state.fence) {
     const close = FENCE.exec(line);
     if (close && close[2][0] === state.fence[0] && close[2].length >= state.fence.length && !close[3].trim()) {

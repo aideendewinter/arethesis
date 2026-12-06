@@ -13,27 +13,32 @@
 
 import type {
   FieldValidationConfig,
+  RuleParam,
   ValidationError,
   ValidationResult,
   ValidationRule,
-  ValidatorContext,
   ValidatorFn,
   ValidatorResult,
 } from './types';
 import { parseDate } from '../utils/dates';
+import type { DataRecord, DataValue } from '../utils/values';
 
 interface RegisteredValidator {
   fn: ValidatorFn;
   message: string;
 }
 
-const isEmpty = (v: unknown): boolean =>
+const isEmpty = (v: DataValue): boolean =>
   v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
 
 // Linear-time patterns (no overlapping quantifiers).
 const EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 const PHONE = /^\+?[\d\s\-().]+$/;
 
+/**
+ * A registry of named validators (the built-ins plus your own) that runs a
+ * field's rules and builds error messages. The app's engine is `app.validation`.
+ */
 export class ValidationEngine {
   private validators = new Map<string, RegisteredValidator>();
 
@@ -42,7 +47,7 @@ export class ValidationEngine {
   }
 
   private registerBuiltIns(): void {
-    const len = (v: unknown): number => (Array.isArray(v) ? v.length : String(v).length);
+    const len = (v: DataValue): number => (Array.isArray(v) ? v.length : String(v).length);
 
     this.registerValidator('required', v => {
       if (typeof v === 'string') return v.trim().length > 0;
@@ -72,7 +77,7 @@ export class ValidationEngine {
     this.registerValidator('minLength', (v, p) => isEmpty(v) || len(v) >= Number(p.min), { message: 'Must be at least {min} characters' });
     this.registerValidator('maxLength', (v, p) => isEmpty(v) || len(v) <= Number(p.max), { message: 'Must be at most {max} characters' });
 
-    const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v));
+    const num = (v: DataValue): number => (typeof v === 'number' ? v : Number(v));
     this.registerValidator('numeric', v => isEmpty(v) || !isNaN(num(v)), { message: 'Must be a number' });
     this.registerValidator('integer', v => isEmpty(v) || Number.isInteger(num(v)), { message: 'Must be a whole number' });
     this.registerValidator('min', (v, p) => isEmpty(v) || (!isNaN(num(v)) && num(v) >= Number(p.min)), { message: 'Must be at least {min}' });
@@ -93,8 +98,7 @@ export class ValidationEngine {
     this.registerValidator('date', v => isEmpty(v) || parseDate(v) !== null, { message: 'Enter a valid date' });
 
     this.registerValidator('custom', (v, p, ctx) => {
-      const fn = p.fn as ((value: unknown, ctx: ValidatorContext) => ValidatorResult | Promise<ValidatorResult>) | undefined;
-      return fn ? fn(v, ctx) : true;
+      return typeof p.fn === 'function' ? p.fn(v, ctx) : true;
     }, { message: 'Invalid value' });
   }
 
@@ -103,6 +107,7 @@ export class ValidationEngine {
     this.validators.set(name, { fn, message: options.message ?? 'Invalid value' });
   }
 
+  /** Whether a validator with this name is registered. */
   hasValidator(name: string): boolean {
     return this.validators.has(name);
   }
@@ -116,9 +121,9 @@ export class ValidationEngine {
   /** Run a field's rules in order; resolves to the first error or null. */
   async validateField(
     field: string,
-    value: unknown,
+    value: DataValue,
     config: FieldValidationConfig,
-    data: Record<string, unknown> = {},
+    data: DataRecord = {},
     signal?: AbortSignal
   ): Promise<ValidationError | null> {
     for (const rule of config.rules) {
@@ -142,8 +147,19 @@ export class ValidationEngine {
     return null;
   }
 
-  /** Synchronous variant; async validators are skipped with a warning. */
-  validateFieldSync(field: string, value: unknown, config: FieldValidationConfig, data: Record<string, unknown> = {}): ValidationError | null {
+  /**
+   * Synchronous variant. An async validator can't be awaited here; `options.async`
+   * says what to do when one returns a promise: `'warn'` (the default) skips it
+   * with a console warning, `'skip'` skips it quietly, and `'pending'` stops and
+   * returns an error with `pending: true` and an empty message.
+   */
+  validateFieldSync(
+    field: string,
+    value: DataValue,
+    config: FieldValidationConfig,
+    data: DataRecord = {},
+    options: { async?: 'warn' | 'skip' | 'pending' } = {}
+  ): ValidationError | null {
     for (const rule of config.rules) {
       if (rule.when && !rule.when(data)) continue;
       const validator = this.validators.get(rule.type);
@@ -155,7 +171,10 @@ export class ValidationEngine {
         result = err instanceof Error ? err.message : 'Validation failed';
       }
       if (result instanceof Promise) {
-        console.warn(`Validator "${rule.type}" is async; use validateField()`);
+        result.catch(() => undefined); // its result is never read
+        const mode = options.async ?? 'warn';
+        if (mode === 'pending') return { field, rule: rule.type, message: '', pending: true };
+        if (mode === 'warn') console.warn(`Validator "${rule.type}" is async; use validateField()`);
         continue;
       }
       const error = this.toError(field, rule, validator, result, config);
@@ -165,7 +184,7 @@ export class ValidationEngine {
   }
 
   /** Validate several fields. Errors keep the order of `fields`. */
-  async validateAll(data: Record<string, unknown>, fields: Record<string, FieldValidationConfig>): Promise<ValidationResult> {
+  async validateAll(data: DataRecord, fields: Record<string, FieldValidationConfig>): Promise<ValidationResult> {
     const entries = Object.entries(fields);
     const results = await Promise.all(entries.map(([field, config]) => this.validateField(field, data[field], config, data)));
     const errors = results.filter((e): e is ValidationError => e !== null);
@@ -177,18 +196,19 @@ export class ValidationEngine {
     let message: string | undefined;
     if (typeof result === 'boolean') valid = result;
     else if (typeof result === 'string') {
-      valid = false;
+      // An empty message means no error, as with `setCustomValidity('')`.
+      valid = result === '';
       message = result;
     } else {
       valid = result.valid;
       message = result.message;
     }
     if (valid) return null;
-    return { field, rule: rule.type, message: this.interpolate(rule.message ?? message ?? validator.message, rule, config.label ?? field) };
+    return { field, rule: rule.type, message: this.interpolate(rule.message ?? (message || validator.message), rule, config.label ?? field) };
   }
 
   private interpolate(message: string, rule: ValidationRule, label: string): string {
-    const params: Record<string, unknown> = { label, ...rule.params };
+    const params: Record<string, RuleParam> = { label, ...rule.params };
     return message.replace(/\{(\w+)\}/g, (match, key: string) => (key in params ? String(params[key]) : match));
   }
 }

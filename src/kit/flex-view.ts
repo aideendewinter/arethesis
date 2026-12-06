@@ -35,21 +35,27 @@ import { mixinRegistry } from '../mixins/registry';
 import { resizableMixin } from '../mixins/resizable';
 import { sortableMixin } from '../mixins/sortable';
 
+/** One panel of an `<a-flex-view>`. */
 export interface FlexPanelConfig {
   /** Stable key, used to remember order and size. */
   key: string;
   /** Tag name of the component to render. */
   component: string;
+  /** Header text, and the panel's accessible name. The header is also the drag handle for reordering. */
   title?: string;
   /** CSS `flex` value. @default '1' */
   flex?: string;
+  /** CSS `min-width`. @default '16rem' */
   minWidth?: string;
+  /** CSS `max-width`. @default 'none' */
   maxWidth?: string;
+  /** Attributes set on the component element (values are stringified). */
   attributes?: Record<string, string | number | boolean>;
   /** Bind the panel component to an object… */
   binding?: ObjectRef;
   /** …or to a list. */
   list?: ListViewConfig;
+  /** Binding options passed to `bind()` or `bindList()`. */
   bindConfig?: BindConfig;
   /** Allow resizing. @default true */
   resizable?: boolean;
@@ -57,15 +63,34 @@ export interface FlexPanelConfig {
   scrollable?: boolean;
 }
 
+/** What `FlexView.configure()` takes. */
 export interface FlexViewConfig {
   /** Layout id; the saved order and sizes are stored under it. */
   id?: string;
+  /** Flex direction. Width splitters only appear in rows. @default 'row' */
   direction?: 'row' | 'column';
+  /** Let panels wrap onto new rows. @default true */
   wrap?: boolean;
+  /** CSS gap between panels. @default '1rem' */
   gap?: string;
   /** Let users reorder panels. @default true */
   reorderable?: boolean;
+  /** The panels, in their default order. */
   children: FlexPanelConfig[];
+}
+
+/** Detail of `layout-change`. */
+export interface FlexLayoutChangeDetail {
+  /** Panel keys in their new order. */
+  order: string[];
+}
+
+/** Detail of `panel-resize`. */
+export interface FlexPanelResizeDetail {
+  /** The panel left of the splitter. */
+  key: string;
+  /** The panel right of it. */
+  neighbour: string | undefined;
 }
 
 interface SavedLayout {
@@ -104,12 +129,21 @@ function toPx(value: string, reference: number, fallback: number): number {
   return fallback;
 }
 
+/**
+ * `<a-flex-view>`: a dashboard of reorderable, resizable panels. Call
+ * `configure()` to set the panels.
+ *
+ * Events: `layout-change` (`{ order }`) and `panel-resize` (`{ key, neighbour }`).
+ */
 export class FlexView extends Component {
   #config: FlexViewConfig | null = null;
   #instances: MixinInstance[] = [];
   #listeners: AbortController | null = null;
   #observer: ResizeObserver | null = null;
+  /** Torn down by a disconnect: render again when reconnected. */
+  #detached = false;
 
+  /** Set the panels and render them (in the saved order, with saved sizes, if `id` has a saved layout). */
   configure(config: FlexViewConfig): void {
     this.#config = config;
     void this.ready.then(() => this.#render());
@@ -140,7 +174,7 @@ export class FlexView extends Component {
       if (grow !== undefined || height !== undefined) sizes[p.dataset.key!] = { grow, height };
     }
     getRuntime().store.upsert(LAYOUT_TYPE, this.#config.id, { order: panels.map(p => p.dataset.key!), sizes }, { merge: 'replace', source: 'local' });
-    this.emit('layout-change', { order: panels.map(p => p.dataset.key) });
+    this.emit<FlexLayoutChangeDetail>('layout-change', { order: panels.map(p => p.dataset.key!) });
   }
 
   #setGrow(panel: HTMLElement, grow: number): void {
@@ -243,7 +277,7 @@ export class FlexView extends Component {
       this.#save();
       const next = neighbour();
       if (next) this.#updateSplitterValue(splitter, panel, next);
-      this.emit('panel-resize', { key: panel.dataset.key, neighbour: next?.dataset.key });
+      this.emit<FlexPanelResizeDetail>('panel-resize', { key: panel.dataset.key!, neighbour: next?.dataset.key });
     };
 
     let drag: { x: number; pointerId: number; next: HTMLElement; pair: PairMeasure } | null = null;
@@ -392,8 +426,16 @@ export class FlexView extends Component {
     this.#observer = null;
   }
 
+  protected override onConnected(): void {
+    // Moved in the DOM: the disconnect removed the listeners, mixins and observer.
+    if (!this.#detached) return;
+    this.#detached = false;
+    this.#render();
+  }
+
   protected override onDisconnected(): void {
     this.#teardown();
+    this.#detached = true;
   }
 }
 

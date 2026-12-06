@@ -10,11 +10,19 @@
  * @module mixins/editable
  */
 
-import type { EditableOptions, MixinInstance } from './types';
+import type { EditableInstance, EditableOptions } from './types';
 import { emit } from './utils';
+import { toError } from '../utils/errors';
 import { uniqueId } from '../utils/dom';
 
-export function editableMixin(element: HTMLElement, options: EditableOptions = {}): MixinInstance {
+/**
+ * Make an element's text editable in place. Returns an instance with
+ * `start()`, `save()`, `cancel()` and `isEditing()`.
+ *
+ * @param element - The element whose text is edited.
+ * @param options - See {@link EditableOptions}.
+ */
+export function editableMixin(element: HTMLElement, options: EditableOptions = {}): EditableInstance {
   const { type = 'text', placeholder = '', saveOnBlur = true } = options;
   const controller = new AbortController();
   let editing: { input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; previous: string; controller: AbortController; saving: boolean } | null = null;
@@ -141,7 +149,7 @@ export function editableMixin(element: HTMLElement, options: EditableOptions = {
         await options.onSave(value, element);
       } catch (error) {
         element.textContent = current.previous;
-        emit(element, 'editable:error', { error, value });
+        emit(element, 'editable:error', { error: toError(error), value });
       } finally {
         element.classList.remove('is-saving');
       }
@@ -166,7 +174,7 @@ export function editableMixin(element: HTMLElement, options: EditableOptions = {
   return {
     name: 'editable',
     element,
-    options: options as Record<string, unknown>,
+    options,
     start,
     save,
     cancel,

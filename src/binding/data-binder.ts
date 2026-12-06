@@ -23,10 +23,12 @@
  */
 
 import type {
+  BindableData,
   BindConfig,
   FieldBindConfig,
   FieldValidationConfig,
   InputType,
+  InputValue,
   ValidationError,
   ValidationResult,
   ValidationTrigger,
@@ -37,9 +39,10 @@ import { formatDatePattern, parseDate, toDateInputValue, toDateTimeInputValue } 
 import { sanitizeUrl } from '../utils/url';
 import { sanitizeHtml } from '../utils/sanitize';
 import { cssEscape, uniqueId } from '../utils/dom';
+import type { DataRecord, DataValue } from '../utils/values';
 
 /** A form-associated custom element (`static formAssociated = true`), such as `<a-combobox>`. */
-interface FormValueElement extends HTMLElement {
+export interface FormValueElement extends HTMLElement {
   value: string;
   readonly type?: string;
 }
@@ -50,23 +53,26 @@ export function isFormAssociated(el: Element): el is FormValueElement {
   return el instanceof HTMLElement && (el.constructor as { formAssociated?: boolean }).formAssociated === true && 'value' in el;
 }
 
+/** Bound data as the binder stores it, whatever its declared type. */
+type Bound = BindableData;
+
 interface FieldBinding {
   key: string;
   path: string;
   targets: Element[];
-  config: FieldBindConfig;
-  lastValue: unknown;
+  config: FieldBindConfig<Bound>;
+  lastValue: DataValue;
   initialized: boolean;
 }
 
-/** A live binding returned by `DataBinder.bind()`. */
-export interface BindingHandle {
+/** A live binding returned by `DataBinder.bind()`. `D` is the type of the bound data. */
+export interface BindingHandle<D extends BindableData = DataRecord> {
   /** Patch the DOM with new data (unchanged fields are skipped). */
-  update(data: unknown): void;
+  update(data: D): void;
   /** Validate every field with rules; shows errors and the summary. */
   validate(): Promise<ValidationResult>;
-  /** Current values of the bound inputs. */
-  values(): Record<string, unknown>;
+  /** Current values of the bound inputs, by field key. */
+  values(): DataRecord;
   /** Remove listeners and timers. */
   unbind(): void;
 }
@@ -74,16 +80,34 @@ export interface BindingHandle {
 interface BindingState {
   root: Element;
   fields: FieldBinding[];
-  config: BindConfig;
-  data: unknown;
+  config: BindConfig<Bound>;
+  data: Bound;
   controller: AbortController;
-  handle: BindingHandle;
+  handle: BindingHandle<Bound>;
+  /** Set while a submit-triggered validation runs, or while an approved submit is being re-sent. */
+  submit: 'idle' | 'validating' | 'approved';
+}
+
+/** Bound data as a record of fields, for validators (`{}` for a primitive). */
+function recordOf(data: Bound): DataRecord {
+  // An object bound as data holds fields; its declared type (an interface, say) just isn't indexable.
+  return typeof data === 'object' && data !== null && !Array.isArray(data) ? data as DataRecord : {};
+}
+
+/** A field's value at `path` in bound data. */
+function valueAt(data: Bound, path: string): DataValue {
+  // `getPath` walks any object; bound values are data values by contract.
+  return getPath(data, path) as DataValue;
 }
 
 const URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'formaction', 'poster', 'xlink:href', 'srcset', 'background', 'ping']);
 
 function isControl(el: Element): el is FormControl {
   return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || isFormAssociated(el);
+}
+
+function isRadio(el: Element): el is HTMLInputElement {
+  return el instanceof HTMLInputElement && el.type === 'radio';
 }
 
 function isEditableHost(el: Element): el is HTMLElement {
@@ -94,13 +118,21 @@ function defaultLocale(): string {
   return (typeof document !== 'undefined' && document.documentElement.lang) || 'en-US';
 }
 
+/**
+ * Renders data into elements, keeps them patched, and wires up two-way inputs
+ * and validation. The app's binder is `app.binder`; components use it for you.
+ */
 export class DataBinder {
+  /** The engine used for field validation. The app's binder shares `app.validation`. */
   readonly validationEngine: ValidationEngine;
   private bindings = new WeakMap<Element, BindingState>();
   private timers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
   private validationRuns = new WeakMap<Element, AbortController>();
+  /** Checks of async rules between validation triggers; they gate write-back but show nothing. */
+  private quietRuns = new WeakMap<Element, AbortController>();
   private touched = new WeakSet<Element>();
 
+  /** @param validationEngine - Engine to validate with. @default a new `ValidationEngine` */
   constructor(validationEngine?: ValidationEngine) {
     this.validationEngine = validationEngine ?? new ValidationEngine();
   }
@@ -109,7 +141,7 @@ export class DataBinder {
    * Bind data to an element. Rebinding the same element replaces the previous
    * binding (its listeners are removed first).
    */
-  bind(element: Element, data: unknown, config: BindConfig): BindingHandle {
+  bind<D extends BindableData = DataRecord>(element: Element, data: D, config: BindConfig<D>): BindingHandle<D> {
     this.unbind(element);
     const controller = new AbortController();
     const fields: FieldBinding[] = [];
@@ -121,34 +153,35 @@ export class DataBinder {
       fields.push({ key, path: fieldConfig.field ?? key, targets, config: fieldConfig, lastValue: undefined, initialized: false });
     }
 
-    const handle: BindingHandle = {
+    const handle: BindingHandle<D> = {
       update: next => this.update(element, next),
       validate: () => this.validate(element),
       values: () => this.values(element),
       unbind: () => this.unbind(element),
     };
-    const state: BindingState = { root: element, fields, config, data, controller, handle };
+    const state: BindingState = { root: element, fields, config, data, controller, handle, submit: 'idle' };
     this.bindings.set(element, state);
 
     for (const field of fields) {
       for (const target of field.targets) this.listen(state, field, target);
     }
+    this.listenForSubmit(state);
     this.update(element, data);
     return handle;
   }
 
   /** The live handle for an element, if bound. */
-  getHandle(element: Element): BindingHandle | undefined {
+  getHandle<D extends BindableData = DataRecord>(element: Element): BindingHandle<D> | undefined {
     return this.bindings.get(element)?.handle;
   }
 
   /** Patch bound targets with new data; unchanged values are skipped. */
-  update(element: Element, data: unknown): void {
+  update<D extends BindableData = DataRecord>(element: Element, data: D): void {
     const state = this.bindings.get(element);
     if (!state) return;
     state.data = data;
     for (const field of state.fields) {
-      const value = getPath(data, field.path);
+      const value = valueAt(data, field.path);
       if (field.initialized && deepEqual(value, field.lastValue)) continue;
       field.lastValue = value;
       field.initialized = true;
@@ -170,6 +203,7 @@ export class DataBinder {
         const t = this.timers.get(target);
         if (t) clearTimeout(t);
         this.validationRuns.get(target)?.abort();
+        this.quietRuns.get(target)?.abort();
       }
     }
     this.bindings.delete(element);
@@ -178,9 +212,9 @@ export class DataBinder {
   // ── Rendering ────────────────────────────────────────────────────────────
 
   /** Write one value to one target. */
-  applyValue(target: Element, value: unknown, config: FieldBindConfig, data?: unknown): void {
+  applyValue<D extends BindableData = DataRecord>(target: Element, value: DataValue, config: FieldBindConfig<D>, data?: D): void {
     if (config.visible) {
-      (target as HTMLElement).hidden = !config.visible(value, data);
+      (target as HTMLElement).hidden = !config.visible(value, data as D);
     }
     if (config.attribute) {
       this.applyAttribute(target, config.attribute, this.format(value, config, data));
@@ -209,9 +243,9 @@ export class DataBinder {
     target.setAttribute(attribute, formatted);
   }
 
-  /** Format a value for display. */
-  format(value: unknown, config: FieldBindConfig, data?: unknown): string {
-    if (typeof config.format === 'function') return config.format(value, data);
+  /** Format a value for display. `data` is passed on to a `format` function (`undefined` when omitted). */
+  format<D extends BindableData = DataRecord>(value: DataValue, config: FieldBindConfig<D>, data?: D): string {
+    if (typeof config.format === 'function') return config.format(value, data as D);
     if (value === null || value === undefined || value === '') return config.emptyText ?? '';
     const locale = config.locale ?? defaultLocale();
     const type = config.displayType ?? 'text';
@@ -249,7 +283,7 @@ export class DataBinder {
     }
   }
 
-  private applyToDisplay(target: Element, value: unknown, config: FieldBindConfig, data: unknown): void {
+  private applyToDisplay<D extends BindableData>(target: Element, value: DataValue, config: FieldBindConfig<D>, data: D | undefined): void {
     const type = config.displayType ?? 'text';
     const formatted = this.format(value, config, data);
 
@@ -277,7 +311,7 @@ export class DataBinder {
       }
 
       case 'link': {
-        const href = sanitizeUrl(config.href ? config.href(value, data) : value, 'link');
+        const href = sanitizeUrl(config.href ? config.href(value, data as D) : value, 'link');
         const text = config.linkText ?? formatted;
         if (target instanceof HTMLAnchorElement) {
           if (href) target.href = href;
@@ -346,7 +380,7 @@ export class DataBinder {
     }
   }
 
-  private inputTypeOf(control: FormControl, config: FieldBindConfig): InputType {
+  private inputTypeOf(control: FormControl, config: { inputType?: InputType }): InputType {
     if (config.inputType) return config.inputType;
     if (control instanceof HTMLSelectElement) return control.multiple ? 'multiselect' : 'select';
     if (control instanceof HTMLTextAreaElement) return 'textarea';
@@ -358,7 +392,12 @@ export class DataBinder {
     return 'text';
   }
 
-  private applyToControl(control: FormControl, value: unknown, config: FieldBindConfig): void {
+  private applyToControl(control: FormControl, value: DataValue, config: FieldBindConfig<Bound>): void {
+    if (isRadio(control)) {
+      // Check the radio whose value matches; never overwrite its value.
+      control.checked = value !== null && value !== undefined && String(value) === control.value;
+      return;
+    }
     switch (this.inputTypeOf(control, config)) {
       case 'checkbox':
       case 'toggle':
@@ -388,9 +427,11 @@ export class DataBinder {
   }
 
   /** Read the current value of a bound target. */
-  readValue(target: Element, config: FieldBindConfig): unknown {
-    let raw: unknown;
-    if (isControl(target)) {
+  readValue<D extends BindableData = DataRecord>(target: Element, config: FieldBindConfig<D>): DataValue {
+    let raw: InputValue;
+    if (isRadio(target)) {
+      raw = target.checked ? target.value : null;
+    } else if (isControl(target)) {
       switch (this.inputTypeOf(target, config)) {
         case 'checkbox':
         case 'toggle':
@@ -418,15 +459,29 @@ export class DataBinder {
   }
 
   /** Current values of every bound input (by field key). */
-  values(element: Element): Record<string, unknown> {
+  values(element: Element): DataRecord {
     const state = this.bindings.get(element);
-    const out: Record<string, unknown> = {};
+    const out: DataRecord = {};
     if (!state) return out;
     for (const field of state.fields) {
-      const target = field.targets.find(t => isControl(t) || isEditableHost(t));
-      out[field.key] = target ? this.readValue(target, field.config) : getPath(state.data, field.path);
+      const target = this.inputTarget(field);
+      out[field.key] = target ? this.readField(field, target) : valueAt(state.data, field.path);
     }
     return out;
+  }
+
+  /** The element a field's errors are shown on: its first input. */
+  private inputTarget(field: FieldBinding): Element | undefined {
+    return field.targets.find(t => isControl(t) || isEditableHost(t));
+  }
+
+  /** A field's value as read from `target`; for radio buttons, from whichever is checked. */
+  private readField(field: FieldBinding, target: Element): DataValue {
+    if (isRadio(target)) {
+      const checked = field.targets.find(t => isRadio(t) && t.checked);
+      return this.readValue(checked ?? target, field.config);
+    }
+    return this.readValue(target, field.config);
   }
 
   // ── Events & validation ──────────────────────────────────────────────────
@@ -441,9 +496,11 @@ export class DataBinder {
     const { signal } = state.controller;
     const validation = field.config.validation;
     const triggers = this.triggers(state);
+    // A group of radio buttons is validated, and shows its error, as one input.
+    const errorTarget = isRadio(target) ? this.inputTarget(field) ?? target : target;
 
     const onEdit = (kind: 'input' | 'change'): void => {
-      const value = this.readValue(target, field.config);
+      const value = this.readField(field, target);
       const commit = (): void => {
         if (!field.config.twoWay) return;
         field.lastValue = value;
@@ -453,15 +510,17 @@ export class DataBinder {
         commit();
         return;
       }
-      const shouldValidate = triggers.has(kind) || (kind === 'input' && this.touched.has(target));
+      const shouldValidate = triggers.has(kind) || (kind === 'input' && this.touched.has(errorTarget));
       if (!shouldValidate) {
-        // Still commit valid values; validation runs on the next trigger.
-        const sync = this.validationEngine.validateFieldSync(field.key, value, validation, this.values(state.root));
+        // Still commit valid values; errors are shown on the next trigger.
+        const data = this.values(state.root);
+        const sync = this.validationEngine.validateFieldSync(field.key, value, validation, data, { async: 'pending' });
         if (!sync) commit();
+        else if (sync.pending) this.checkQuietly(field, errorTarget, value, validation, data, commit);
         return;
       }
       const delay = kind === 'input' ? validation.debounce ?? 300 : 0;
-      this.scheduleValidation(state, field, target, delay, valid => {
+      this.scheduleValidation(state, field, errorTarget, delay, valid => {
         if (valid) commit();
       });
     };
@@ -470,10 +529,64 @@ export class DataBinder {
     target.addEventListener('change', () => onEdit('change'), { signal });
     if (validation && triggers.has('blur')) {
       target.addEventListener('blur', () => {
-        this.touched.add(target);
-        this.scheduleValidation(state, field, target, 0);
+        this.touched.add(errorTarget);
+        this.scheduleValidation(state, field, errorTarget, 0);
       }, { signal });
     }
+  }
+
+  /**
+   * With the `submit` trigger, validate before the bound form (or the form
+   * around the bound element) submits. Submit is synchronous and rules may be
+   * async, so the first submit is always stopped; if everything is valid, it's
+   * sent again with the same submitter and let through without validating twice.
+   */
+  private listenForSubmit(state: BindingState): void {
+    if (!this.triggers(state).has('submit') || !state.fields.some(f => f.config.validation)) return;
+    const form = state.root instanceof HTMLFormElement ? state.root : state.root.closest('form');
+    if (!form) return;
+    const onSubmit = (event: SubmitEvent): void => {
+      if (state.submit === 'approved') return;
+      // Stop the submit, and keep other submit handlers from seeing it until it's valid.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (state.submit === 'validating') return;
+      state.submit = 'validating';
+      const submitter = event.submitter;
+      void this.validate(state.root).then(({ valid }) => {
+        if (this.bindings.get(state.root) !== state) return; // unbound meanwhile
+        state.submit = valid && form.isConnected ? 'approved' : 'idle';
+        if (state.submit !== 'approved') return;
+        try {
+          if (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) form.requestSubmit(submitter);
+          else form.requestSubmit();
+        } finally {
+          // requestSubmit dispatches synchronously; a blocked resubmit mustn't leave it approved.
+          state.submit = 'idle';
+        }
+      });
+    };
+    // Capture, so it runs before submit handlers added on the form itself.
+    form.addEventListener('submit', onSubmit, { capture: true, signal: state.controller.signal });
+  }
+
+  /** Run a field's async rules without showing errors, and commit if they pass. */
+  private checkQuietly(
+    field: FieldBinding,
+    target: Element,
+    value: DataValue,
+    validation: FieldValidationConfig,
+    data: DataRecord,
+    commit: () => void
+  ): void {
+    this.quietRuns.get(target)?.abort();
+    const run = new AbortController();
+    this.quietRuns.set(target, run);
+    void this.validationEngine.validateField(field.key, value, validation, data, run.signal).then(error => {
+      if (run.signal.aborted) return;
+      this.quietRuns.delete(target);
+      if (!error) commit();
+    });
   }
 
   private scheduleValidation(state: BindingState, field: FieldBinding, target: Element, delay: number, done?: (valid: boolean) => void): void {
@@ -490,9 +603,10 @@ export class DataBinder {
   private async validateTarget(state: BindingState, field: FieldBinding, target: Element): Promise<ValidationError | null | undefined> {
     const validation = field.config.validation as FieldValidationConfig;
     this.validationRuns.get(target)?.abort();
+    this.quietRuns.get(target)?.abort();
     const run = new AbortController();
     this.validationRuns.set(target, run);
-    const value = this.readValue(target, field.config);
+    const value = this.readField(field, target);
     target.setAttribute('aria-busy', 'true');
     const error = await this.validationEngine.validateField(field.key, value, validation, this.values(state.root), run.signal);
     if (run.signal.aborted) return undefined; // superseded by a newer run
@@ -513,13 +627,13 @@ export class DataBinder {
     const errors: ValidationError[] = [];
     for (const field of state.fields) {
       if (!field.config.validation) continue;
-      const target = field.targets.find(t => isControl(t) || isEditableHost(t));
+      const target = this.inputTarget(field);
       if (target) {
         this.touched.add(target);
         const error = await this.validateTarget(state, field, target);
         if (error) errors.push(error);
       } else {
-        const error = await this.validationEngine.validateField(field.key, getPath(state.data, field.path), field.config.validation, (state.data ?? {}) as Record<string, unknown>);
+        const error = await this.validationEngine.validateField(field.key, valueAt(state.data, field.path), field.config.validation, recordOf(state.data));
         if (error) errors.push(error);
       }
     }
@@ -532,10 +646,12 @@ export class DataBinder {
     const option = state.config.showErrorSummary;
     if (!option) return;
     const selector = typeof option === 'string' ? option : '[data-error-summary]';
-    let summary = element.querySelector<HTMLElement>(selector);
+    // A summary created earlier (when the selector matched nothing) is reused.
+    let summary = element.querySelector<HTMLElement>(selector) ?? element.querySelector<HTMLElement>(':scope > [data-error-summary][data-generated]');
     if (!summary) {
       summary = document.createElement('div');
       summary.setAttribute('data-error-summary', '');
+      summary.setAttribute('data-generated', '');
       element.prepend(summary);
     }
     summary.setAttribute('role', 'alert');
@@ -552,7 +668,7 @@ export class DataBinder {
       const label = field?.config.validation?.label;
       // Name the field unless the message already does.
       const text = label && !err.message.toLowerCase().includes(label.toLowerCase()) ? `${label}: ${err.message}` : err.message;
-      const target = field?.targets.find(t => isControl(t) || isEditableHost(t)) as HTMLElement | undefined;
+      const target = (field && this.inputTarget(field)) as HTMLElement | undefined;
       if (target) {
         if (!target.id) target.id = uniqueId('field');
         const a = document.createElement('a');
@@ -651,6 +767,8 @@ function relativeRefreshDelay(date: Date, now: number): number {
 export class RelativeTimeTicker {
   private targets = new Map<Element, { date: Date; locale: string }>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** When the pending timer fires (ms since epoch). */
+  private due = Infinity;
   private listening = false;
   private readonly onVisibility = (): void => {
     if (document.visibilityState === 'visible') this.tick();
@@ -661,11 +779,13 @@ export class RelativeTimeTicker {
     return this.targets.size;
   }
 
+  /** Keep `target`'s text showing `date` relative to now, in `locale`. Replaces an earlier watch of the same element. */
   watch(target: Element, date: Date, locale: string): void {
     this.targets.set(target, { date, locale });
     this.schedule();
   }
 
+  /** Stop updating `target`. The timer stops when nothing is left. */
   unwatch(target: Element): void {
     if (this.targets.delete(target) && this.targets.size === 0) this.stop();
   }
@@ -696,9 +816,15 @@ export class RelativeTimeTicker {
   }
 
   private schedule(now = Date.now()): void {
-    if (this.timer || this.targets.size === 0) return;
+    if (this.targets.size === 0) return;
     let delay = Infinity;
     for (const { date } of this.targets.values()) delay = Math.min(delay, relativeRefreshDelay(date, now));
+    // Keep the pending timer unless a newly watched time needs an earlier refresh.
+    if (this.timer) {
+      if (this.due <= now + delay) return;
+      clearTimeout(this.timer);
+    }
+    this.due = now + delay;
     this.timer = setTimeout(() => this.tick(), delay);
     if (!this.listening && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibility);

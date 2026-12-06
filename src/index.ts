@@ -17,8 +17,8 @@ export * from './mixins/index';
 
 // Plugins
 export { dateUtilsPlugin } from './plugins/date-utils';
-export type { DatePickerOptions, DateRangeOptions } from './plugins/date-utils';
+export type { DatePickerOptions, DateRangeOptions, DateRangeValue, DatePickerChangeDetail, DatePickerInstance, DateRangeInstance } from './plugins/date-utils';
 export { asyncValidatorsPlugin } from './plugins/async-validators';
 export type { AsyncValidatorsOptions } from './plugins/async-validators';
 export { richTextPlugin, richTextMixin } from './plugins/rich-text';
-export type { RichTextOptions, RichTextCommand } from './plugins/rich-text';
+export type { RichTextOptions, RichTextCommand, RichTextChangeDetail, RichTextInstance } from './plugins/rich-text';

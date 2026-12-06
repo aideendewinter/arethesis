@@ -128,4 +128,24 @@ describe('<a-calendar>', () => {
     cal.showMonth('2027-03-01');
     expect(cal.month).toEqual({ year: 2027, month: 2 });
   });
+  it('loads a list given without a range', async () => {
+    const app = getArethesis();
+    const fetch = mockFetch(() => ({ body: [{ id: 1, title: 'Assembly', date: '2026-11-11' }] }));
+    app.http.configure({ baseUrl: '/api', fetch, retry: false });
+    app.defineEndpoint('listEvents', { url: '/events', type: 'Event', list: true });
+    const { cal, cell } = await mount('value="2026-11-11"');
+    cal.configure({ list: { type: 'Event', endpoint: 'listEvents' } });
+    await flush(8);
+    expect(fetch.calls).toHaveLength(1);
+    expect(cell('2026-11-11').querySelector('li')!.textContent).toBe('Assembly');
+  });
+
+  it('updates aria-multiselectable when selection changes', async () => {
+    const { cal, grid } = await mount('value="2026-11-11"');
+    expect(grid.hasAttribute('aria-multiselectable')).toBe(false);
+    cal.setAttribute('selection', 'range');
+    expect(cal.querySelector('table')!.getAttribute('aria-multiselectable')).toBe('true');
+    cal.setAttribute('selection', 'single');
+    expect(cal.querySelector('table')!.hasAttribute('aria-multiselectable')).toBe(false);
+  });
 });

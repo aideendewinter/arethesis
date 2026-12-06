@@ -4,19 +4,20 @@
  * @module http/mapping
  */
 
-import type { NestedMapping, PaginationMapping, ResponseMapping } from './types';
+import type { NestedMapping, PaginationMapping, ResponseData, ResponseMapping } from './types';
+import type { DataRecord, DataValue } from '../utils/values';
 import { getPath, isForbiddenKey, isPlainObject } from '../utils/path';
 
 /** A batch of related objects found while mapping, to be written to the store. */
 export interface NestedWrite {
   type: string;
-  items: unknown[];
+  items: DataValue[];
 }
 
 /** Extract the data at `dataPath` and apply the top-level transform. */
-export function extractData(body: unknown, mapping?: ResponseMapping): unknown {
+export function extractData(body: ResponseData, mapping?: ResponseMapping): DataValue {
   if (!mapping) return body;
-  const data = getPath(body, mapping.dataPath);
+  const data = getPath(body, mapping.dataPath) as ResponseData;
   return mapping.transform ? mapping.transform(data) : data;
 }
 
@@ -25,14 +26,15 @@ export function extractData(body: unknown, mapping?: ResponseMapping): unknown {
  * replaced with their ids (or kept inline with `as: 'keep'`).
  */
 export function mapItem(
-  item: unknown,
+  value: DataValue,
   mapping: ResponseMapping | undefined,
   collect: (write: NestedWrite) => string[],
-): unknown {
-  if (!mapping || (!mapping.fields && !mapping.nested)) return item;
-  if (!isPlainObject(item)) return item;
+): DataValue {
+  if (!mapping || (!mapping.fields && !mapping.nested)) return value;
+  if (!isPlainObject(value)) return value;
+  const item = value as DataRecord;
 
-  const result: Record<string, unknown> = {};
+  const result: DataRecord = {};
   if (!mapping.fields || mapping.keepUnmapped) {
     for (const key of Object.keys(item)) if (!isForbiddenKey(key)) result[key] = item[key];
   }
@@ -41,10 +43,10 @@ export function mapItem(
     for (const [target, source] of Object.entries(mapping.fields)) {
       if (isForbiddenKey(target)) continue;
       if (typeof source === 'string') {
-        result[target] = getPath(item, source);
+        result[target] = getPath(item, source) as DataValue;
       } else {
-        const value = getPath(item, source.path);
-        result[target] = source.transform ? source.transform(value, item) : value;
+        const read = getPath(item, source.path) as DataValue;
+        result[target] = source.transform ? source.transform(read, item) : read;
       }
     }
   }
@@ -52,14 +54,14 @@ export function mapItem(
   if (mapping.nested) {
     for (const [key, nested] of Object.entries(mapping.nested)) {
       if (isForbiddenKey(key)) continue;
-      result[key] = mapNested(getPath(item, nested.path ?? key), nested, collect);
+      result[key] = mapNested(getPath(item, nested.path ?? key) as DataValue, nested, collect);
     }
   }
 
   return result;
 }
 
-function mapNested(value: unknown, nested: NestedMapping, collect: (write: NestedWrite) => string[]): unknown {
+function mapNested(value: DataValue, nested: NestedMapping, collect: (write: NestedWrite) => string[]): DataValue {
   if (value === undefined || value === null) return value;
   const isList = Array.isArray(value);
   const items = (isList ? value : [value]).map(v => mapItem(v, nested.mapping, collect));
@@ -75,7 +77,7 @@ export interface ExtractedPage {
 }
 
 /** Read pagination fields from a list response. */
-export function extractPage(body: unknown, pagination: PaginationMapping | undefined, itemCount: number, pageSize?: number): ExtractedPage {
+export function extractPage(body: ResponseData, pagination: PaginationMapping | undefined, itemCount: number, pageSize?: number): ExtractedPage {
   if (!pagination) {
     // Without cursor info, assume more pages exist while pages come back full.
     return { nextCursor: null, hasMore: pageSize !== undefined && itemCount >= pageSize };

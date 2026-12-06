@@ -15,18 +15,31 @@
  * @module mixins/registry
  */
 
-import type { MixinDefinition, MixinFunction, MixinInstance } from './types';
+import type { BuiltInMixins, MixinDefinition, MixinFunction, MixinInstance, MixinOptionsArg } from './types';
+import type { JsonObject, JsonValue } from '../utils/values';
 import { camelCase } from '../utils/dom';
 
+/** How the registry stores a definition: options are checked when it's applied by name, not here. */
+interface StoredDefinition {
+  fn: (element: HTMLElement, options: never) => MixinInstance;
+  dependencies?: string[];
+  conflicts?: string[];
+}
+
+/**
+ * Holds mixin definitions and tracks which mixins are applied to which
+ * elements. Use the global {@link mixinRegistry}, or the shortcuts
+ * {@link registerMixin}, {@link applyMixin} and {@link removeMixin}.
+ */
 export class MixinRegistry {
-  private definitions = new Map<string, MixinDefinition>();
+  private definitions = new Map<string, StoredDefinition>();
   private applied = new WeakMap<HTMLElement, Map<string, MixinInstance>>();
   private observers = new Set<MutationObserver>();
 
   /** Register a mixin. Re-registering a name replaces it. */
-  register<O>(name: string, definition: MixinDefinition<O> | MixinFunction<O>): void {
-    const def = typeof definition === 'function' ? { fn: definition } : definition;
-    this.definitions.set(name, def as unknown as MixinDefinition);
+  register<O extends object, I extends MixinInstance = MixinInstance<O>>(name: string, definition: MixinDefinition<O, I> | MixinFunction<O, I>): void {
+    const def: StoredDefinition = typeof definition === 'function' ? { fn: definition } : definition;
+    this.definitions.set(name, def);
   }
 
   /**
@@ -34,15 +47,17 @@ export class MixinRegistry {
    * return the registry. Code that applies a built-in mixin calls this first,
    * so it works without the built-ins being registered globally.
    */
-  ensure<O>(name: string, definition: MixinDefinition<O> | MixinFunction<O>): this {
+  ensure<O extends object, I extends MixinInstance = MixinInstance<O>>(name: string, definition: MixinDefinition<O, I> | MixinFunction<O, I>): this {
     if (!this.definitions.has(name)) this.register(name, definition);
     return this;
   }
 
+  /** Whether a mixin is registered under `name`. */
   has(name: string): boolean {
     return this.definitions.has(name);
   }
 
+  /** Names of all registered mixins. */
   names(): string[] {
     return Array.from(this.definitions.keys());
   }
@@ -50,8 +65,13 @@ export class MixinRegistry {
   /**
    * Apply a mixin. Returns the existing instance if it is already applied, or
    * null if it is unknown or conflicts with an applied mixin.
+   *
+   * A name in {@link BuiltInMixins} types the options and the instance; any
+   * other name returns a plain {@link MixinInstance}.
    */
-  apply<O extends object = Record<string, unknown>>(element: HTMLElement, name: string, options: O = {} as O): MixinInstance | null {
+  apply<N extends keyof BuiltInMixins>(element: HTMLElement, name: N, ...options: MixinOptionsArg<BuiltInMixins[N]['options']>): BuiltInMixins[N]['instance'] | null;
+  apply<N extends string, O extends object = JsonObject>(element: HTMLElement, name: N extends keyof BuiltInMixins ? never : N, options?: O): MixinInstance<O> | null;
+  apply(element: HTMLElement, name: string, options: object = {}): MixinInstance | null {
     const def = this.definitions.get(name);
     if (!def) {
       console.error(`Unknown mixin "${name}"`);
@@ -72,10 +92,10 @@ export class MixinRegistry {
       }
     }
     for (const dep of def.dependencies ?? []) {
-      if (!map.has(dep)) this.apply(element, dep, {});
+      if (!map.has(dep)) this.apply(element, dep, this.readOptions(element, dep));
     }
     try {
-      const instance = def.fn(element, options as Record<string, unknown>);
+      const instance = def.fn(element, options as never);
       // However it's destroyed (directly, or through remove()), forget it, so the
       // mixin can be applied to this element again.
       const destroy = instance.destroy.bind(instance);
@@ -97,11 +117,14 @@ export class MixinRegistry {
     }
   }
 
-  /** The instance of a mixin on an element. */
+  /** The instance of a mixin on an element (typed for names in {@link BuiltInMixins}). */
+  get<N extends keyof BuiltInMixins>(element: HTMLElement, name: N): BuiltInMixins[N]['instance'] | undefined;
+  get(element: HTMLElement, name: string): MixinInstance | undefined;
   get(element: HTMLElement, name: string): MixinInstance | undefined {
     return this.applied.get(element)?.get(name);
   }
 
+  /** Whether the mixin `name` is applied to `element`. */
   isApplied(element: HTMLElement, name: string): boolean {
     return this.applied.get(element)?.has(name) ?? false;
   }
@@ -125,12 +148,12 @@ export class MixinRegistry {
   }
 
   /** Read options for a mixin from an element's attributes. */
-  readOptions(element: Element, name: string): Record<string, unknown> {
-    const options: Record<string, unknown> = {};
+  readOptions(element: Element, name: string): JsonObject {
+    const options: JsonObject = {};
     const json = element.getAttribute(`data-mixin-${name}`);
     if (json && json.trim().startsWith('{')) {
       try {
-        Object.assign(options, JSON.parse(json));
+        Object.assign(options, JSON.parse(json) as JsonObject);
       } catch {
         console.error(`data-mixin-${name} is not valid JSON`);
       }
@@ -187,14 +210,14 @@ export class MixinRegistry {
   }
 }
 
-function parseValue(value: string): unknown {
+function parseValue(value: string): JsonValue {
   if (value === '' || value === 'true') return true;
   if (value === 'false') return false;
   if (value === 'null') return null;
   if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
   if (/^[[{"]/.test(value.trim())) {
     try {
-      return JSON.parse(value);
+      return JSON.parse(value) as JsonValue;
     } catch {
       return value;
     }
@@ -205,8 +228,13 @@ function parseValue(value: string): unknown {
 /** Global registry. */
 export const mixinRegistry = new MixinRegistry();
 
+/** Register a mixin on the global registry. See {@link MixinRegistry.register}. */
 export const registerMixin = mixinRegistry.register.bind(mixinRegistry);
-export const applyMixin = mixinRegistry.apply.bind(mixinRegistry);
+/** Apply a mixin to an element. See {@link MixinRegistry.apply}. */
+export const applyMixin: MixinRegistry['apply'] = mixinRegistry.apply.bind(mixinRegistry);
+/** Destroy a mixin on an element; false if it wasn't applied. See {@link MixinRegistry.remove}. */
 export const removeMixin = mixinRegistry.remove.bind(mixinRegistry);
+/** Apply `data-mixin` declarations within a root, once. See {@link MixinRegistry.init}. */
 export const initMixins = mixinRegistry.init.bind(mixinRegistry);
+/** Apply `data-mixin` declarations and keep watching for added and removed elements. See {@link MixinRegistry.observe}. */
 export const observeMixins = mixinRegistry.observe.bind(mixinRegistry);

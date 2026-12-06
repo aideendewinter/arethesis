@@ -173,6 +173,21 @@ describe('<a-sheet> keys, pointer and formula bar', () => {
     s.setCells({ Z99: '1' }); // ignored
   });
 
+  it('lets Tab leave the grid at the edges of a row instead of trapping focus', async () => {
+    const s = await mount();
+    const g = grid(s);
+    s.select('E3');
+    expect(key(g, 'Tab')).toBe(false); // moved inside the grid
+    expect(s.active).toBe('F3');
+    expect(key(g, 'Tab')).toBe(true); // last column: the browser moves focus on
+    expect(s.active).toBe('F3');
+    s.select('B3');
+    expect(key(g, 'Tab', { shiftKey: true })).toBe(false);
+    expect(s.active).toBe('A3');
+    expect(key(g, 'Tab', { shiftKey: true })).toBe(true); // first column
+    expect(s.active).toBe('A3');
+  });
+
   it('edits with F2 and Enter, cancels with Escape, and fills right', async () => {
     const s = await mount({ A2: '=1+1', B2: '' });
     const g = grid(s);
@@ -234,6 +249,24 @@ describe('<a-sheet> keys, pointer and formula bar', () => {
     key(bar, 'Escape');
     expect(bar.value).toBe('');
     key(bar, 'x');
+  });
+
+  it('keeps read-only cells read-only in the formula bar', async () => {
+    const s = await mount({ A1: 'Polis' }); // A1 is read-only
+    const changes = vi.fn();
+    s.addEventListener('sheet:change', changes);
+    s.select('A1');
+    s.redraw();
+    const bar = s.querySelector<HTMLInputElement>('.ar-sheet__formula')!;
+    expect(bar.readOnly).toBe(true);
+    bar.value = 'Sparta';
+    bar.dispatchEvent(new Event('change'));
+    key(bar, 'Enter');
+    expect(s.model.getRaw('A1')).toBe('Polis');
+    expect(changes).not.toHaveBeenCalled();
+    expect(s.active).toBe('A2');
+    s.redraw();
+    expect(bar.readOnly).toBe(false);
   });
 
   it('cuts ranges and formats numbers, booleans and errors', async () => {

@@ -175,4 +175,33 @@ describe('ObjectStore', () => {
     expect(hooks.remove).toHaveBeenCalledWith('T', '1');
     expect(hooks.clear).toHaveBeenCalled();
   });
+
+  it('strips __proto__ from the result of a custom merge (regression)', () => {
+    const store = new ObjectStore();
+    store.upsert('T', '1', { ok: 1 });
+    const evil = JSON.parse('{"__proto__": {"polluted": 1}, "ok": 2}');
+    const data = store.upsert('T', '1', { ok: 2 }, { merge: () => evil }).data as object;
+    expect(Object.prototype.hasOwnProperty.call(data, '__proto__')).toBe(false);
+    expect(data).toEqual({ ok: 2 });
+  });
+
+  it('applies the TTL in getAll (regression)', () => {
+    vi.useFakeTimers();
+    try {
+      const store = new ObjectStore();
+      store.registerType({ name: 'T', ttl: 1000 });
+      store.upsert('T', '1', {});
+      vi.advanceTimersByTime(1500);
+      expect(store.getAll()[0].status).toBe('stale');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not hydrate objects of types with persist: false (regression)', () => {
+    const store = new ObjectStore();
+    store.registerType({ name: 'Secret', persist: false });
+    store.hydrate({ id: '1', type: 'Secret', data: { pin: 1234 }, version: 1, lastUpdated: Date.now(), sources: new Set(), status: 'fresh' });
+    expect(store.has('Secret', '1')).toBe(false);
+  });
 });

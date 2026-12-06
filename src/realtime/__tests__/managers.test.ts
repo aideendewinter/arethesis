@@ -6,6 +6,7 @@ import { ReconnectPolicy } from '../reconnect';
 import { ObjectStore } from '../../data/object-store';
 import { ListViewRegistry } from '../../data/list-view-registry';
 import { FakeEventSource, FakeWebSocket, flush, mockFetch } from '../../../test/helpers';
+import type { AzurePubSubConfig } from '../types';
 
 beforeEach(() => {
   FakeEventSource.instances = [];
@@ -75,6 +76,20 @@ describe('SSEManager', () => {
     es.emit('invalidate', { type: 'Person' });
     es.emit('delete', { type: 'Person' }); // no id: ignored
     es.emit('invalidate', 'not json');
+  });
+
+  it('ignores upserts without object data, and types handler data', async () => {
+    const { store, sse } = setup();
+    await sse.connect();
+    const es = FakeEventSource.instances[0];
+    es.emit('upsert', { type: 'Person', id: 5 });
+    es.emit('upsert', { type: 'Person', id: 6, data: 'text' });
+    expect(store.has('Person', 5)).toBe(false);
+    expect(store.has('Person', 6)).toBe(false);
+    const got: string[] = [];
+    sse.on<{ text: string }>('note', data => got.push(data.text));
+    es.emit('note', { text: 'hi' });
+    expect(got).toEqual(['hi']);
   });
 
   it('reads the action from generic messages (type stays the object type)', async () => {
@@ -228,7 +243,7 @@ describe('WebSocketManager', () => {
 });
 
 describe('AzurePubSubManager', () => {
-  function setup(extra: Record<string, unknown> = {}) {
+  function setup(extra: Partial<AzurePubSubConfig> = {}) {
     const fetch = mockFetch(() => ({ body: { url: 'wss://azure/client' } }));
     const store = new ObjectStore();
     const views = new ListViewRegistry();
@@ -310,6 +325,38 @@ describe('AzurePubSubManager', () => {
     s1.close(); // stale socket
     expect(az.isConnected).toBe(true);
     err.mockRestore();
+  });
+
+  it('retries when the socket cannot be created', async () => {
+    vi.useFakeTimers();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let fail = true;
+    const factory = (url: string, protocol: string) => {
+      if (fail) throw new Error('bad url');
+      return wsFactory(url, protocol);
+    };
+    const { az } = setup({ socketFactory: factory });
+    await az.connect();
+    expect(az.status).toBe('reconnecting');
+    fail = false;
+    await vi.advanceTimersByTimeAsync(10);
+    connected(FakeWebSocket.instances[0]);
+    expect(az.status).toBe('open');
+    err.mockRestore();
+  });
+
+  it('invalidates several ids from one cache message, like SSE', async () => {
+    const { az, store } = setup({ enableCacheInvalidation: true });
+    await az.connect();
+    const s = FakeWebSocket.instances[0];
+    connected(s);
+    store.upsert('Doc', '1', {});
+    store.upsert('Doc', '2', {});
+    store.upsert('Doc', '3', {});
+    s.receive({ type: 'message', from: 'server', data: { action: 'invalidate', type: 'Doc', ids: ['1', 2] } });
+    expect(store.get('Doc', '1')?.status).toBe('stale');
+    expect(store.get('Doc', '2')?.status).toBe('stale');
+    expect(store.get('Doc', '3')?.status).not.toBe('stale');
   });
 
   it('does not open a socket if disconnected during negotiate', async () => {

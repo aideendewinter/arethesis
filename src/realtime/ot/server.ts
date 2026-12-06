@@ -22,15 +22,19 @@ import type { AnnotatePayload, CollabAnnotation, CollabMessage, CollabUser, Pres
 const MAX_ANNOTATIONS = 500;
 const MAX_ANNOTATION_TEXT = 4000;
 
+/** One document on the server: its text, its full history and its annotations. */
 export class OTDocumentServer {
+  /** Every applied operation, in order. `operations[n]` turned revision `n` into `n + 1`. */
   readonly operations: TextOperation[] = [];
   /** Client op ids, parallel to `operations` (lets reconnecting clients spot their own ops). */
   readonly opIds: Array<string | undefined> = [];
   /** Annotations (comments), kept anchored to their text as operations arrive. */
   readonly annotations = new Map<string, CollabAnnotation>();
 
+  /** @param document Initial text. Also the current text, kept up to date as operations arrive. */
   constructor(public document = '') {}
 
+  /** Current revision: the number of operations applied. */
   get revision(): number {
     return this.operations.length;
   }
@@ -52,7 +56,10 @@ export class OTDocumentServer {
     return op;
   }
 
-  /** Map a range made against `revision` to the current document. */
+  /**
+   * Map a range made against `revision` to the current document.
+   * @returns The range at the current revision, clamped to the document.
+   */
   rebaseRange(from: number, to: number, revision: number): { from: number; to: number } {
     let range = { from, to };
     for (const op of this.operations.slice(Math.max(0, Math.min(revision, this.operations.length)))) range = transformRange(range, op);
@@ -73,7 +80,8 @@ export class OTDocumentServer {
       this.annotations.delete(input.id);
       return existing;
     }
-    const text = (v: unknown) => (typeof v === 'string' ? v.slice(0, MAX_ANNOTATION_TEXT) : undefined);
+    // Payloads come off the wire: check types even where they're declared.
+    const text = (v: string | undefined) => (typeof v === 'string' ? v.slice(0, MAX_ANNOTATION_TEXT) : undefined);
     const revision = typeof payload.revision === 'number' ? payload.revision : this.revision;
     let range = existing ? { from: existing.from, to: existing.to } : null;
     if (typeof input.from === 'number' && typeof input.to === 'number' && input.from <= input.to) range = this.rebaseRange(input.from, input.to, revision);
@@ -100,6 +108,11 @@ interface ClientInfo {
   selection?: PresencePayload['selection'];
 }
 
+/**
+ * Reference collaboration server: speaks the `collab:*` protocol for any
+ * number of documents and clients. Feed it messages with `handle()` and call
+ * `disconnect()` when a client goes away. Documents live in memory.
+ */
 export class CollabServer {
   private docs = new Map<string, OTDocumentServer>();
   private clients = new Map<string, ClientInfo>();
@@ -137,6 +150,8 @@ export class CollabServer {
     if (!docId) return;
     let client = this.clients.get(clientId);
     if (!client) {
+      // Only a join makes a client known; anything else from a stranger is ignored.
+      if (message.type !== 'collab:join') return;
       client = { docs: new Set() };
       this.clients.set(clientId, client);
     }
@@ -144,7 +159,7 @@ export class CollabServer {
     switch (message.type) {
       case 'collab:join': {
         client.docs.add(docId);
-        const join = (message.payload ?? {}) as { user?: CollabUser; revision?: number };
+        const join = message.payload ?? {};
         client.user = join.user;
         const doc = this.document(docId);
         // A reconnecting client sends its revision and gets the ops it missed.
@@ -160,9 +175,10 @@ export class CollabServer {
       }
       case 'collab:op': {
         if (!client.docs.has(docId)) return;
-        const { revision, op, opId } = message.payload as { revision: number; op: unknown; opId?: string };
+        const { revision, op, opId } = message.payload ?? { revision: NaN, op: [] };
         let applied: TextOperation;
         try {
+          if (!Number.isInteger(revision)) throw new Error(`Invalid revision ${revision}`);
           applied = this.document(docId).receive(revision, TextOperation.fromJSON(op), opId);
         } catch (err) {
           this.send(clientId, { type: 'collab:error', channel: message.channel, payload: { opId, message: (err as Error).message } });
@@ -175,7 +191,7 @@ export class CollabServer {
       }
       case 'collab:presence': {
         if (!client.docs.has(docId)) return;
-        const payload = message.payload as PresencePayload;
+        const payload = message.payload ?? {};
         client.selection = payload.selection;
         if (payload.user) client.user = payload.user;
         this.broadcast(docId, { type: 'collab:presence', channel: message.channel, payload: { clientId, user: client.user, selection: payload.selection, revision: this.document(docId).revision } }, clientId);
@@ -183,10 +199,10 @@ export class CollabServer {
       }
       case 'collab:annotate': {
         if (!client.docs.has(docId)) return;
-        const payload = message.payload as AnnotatePayload;
+        const payload = message.payload;
         const doc = this.document(docId);
-        const annotation = doc.annotate(payload, client.user);
-        if (!annotation) {
+        const annotation = payload ? doc.annotate(payload, client.user) : null;
+        if (!payload || !annotation) {
           this.send(clientId, { type: 'collab:error', channel: message.channel, payload: { message: 'Invalid annotation' } });
           return;
         }

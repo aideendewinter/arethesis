@@ -14,7 +14,7 @@
  *   </template>
  *   <template id="loading"><div class="skeleton"></div></template>` })
  * class PersonCard extends Component {
- *   static bindConfig = { fields: { name: {}, email: { displayType: 'link', format: v => `mailto:${v}` } } };
+ *   static bindConfig = { fields: { name: {}, email: { displayType: 'link', href: v => `mailto:${v}` } } };
  * }
  *
  * // <person-card data-source="Person:42"></person-card>  (binds itself on connect)
@@ -25,9 +25,10 @@
  */
 
 import type { BindConfig, VirtualizeOptions } from '../binding/types';
-import type { ListView, ListViewConfig, ObjectRef, StoredObject, SubscriptionEvent } from '../data/types';
-import type { BindSource, ComponentMetadata, ComponentState, DataFetcher } from './types';
-import type { MixinInstance } from '../mixins/types';
+import type { ListFilters, ListView, ListViewConfig, ObjectRef, StoredObject, SubscriptionEvent } from '../data/types';
+import type { DataRecord, DataValue, JsonObject } from '../utils/values';
+import type { BindSource, ComponentMetadata, ComponentState, DataChangeDetail, DataFetcher } from './types';
+import type { BuiltInMixins, MixinInstance } from '../mixins/types';
 import { getComponentMetadata } from './decorators';
 import { templateLoader } from './template-loader';
 import { getRuntime } from './runtime';
@@ -51,16 +52,24 @@ type Bound =
   | { kind: 'object'; ref: { type: string; id: string }; config?: BindConfig }
   | { kind: 'list'; view: ListView; config?: BindConfig };
 
+/**
+ * Base class for Light DOM custom elements that render a template and bind to
+ * store data: one object (`bind({ type, id })`) or a ListView (`bindList()`).
+ * Register subclasses with `defineComponent`.
+ */
 export abstract class Component extends HTMLElement {
   /** Default bind config for instances of this class. */
   static bindConfig?: BindConfig;
 
   /** Current state; mirrored to the `data-state` attribute for CSS. */
   protected state: ComponentState = 'idle';
+  /** The last error shown by `showError()`, or `null`. Cleared when `fetchData()` starts. */
   protected error: Error | null = null;
   /** The template for the main state: `defineComponent`'s `templateId`, or `'main'`. */
   protected mainTemplateId: string = this.metadata?.templateId ?? 'main';
+  /** Template rendered while a missing object loads, or during `fetchData()`. @default 'loading' */
   protected loadingTemplateId = 'loading';
+  /** Template rendered when loading fails. @default 'error' */
   protected errorTemplateId = 'error';
 
   #bound: Bound | null = null;
@@ -76,6 +85,8 @@ export abstract class Component extends HTMLElement {
   #sentinel: HTMLElement | null = null;
   #observer: IntersectionObserver | null = null;
   #hydrated = false;
+  /** The children are server-rendered content kept by hydration (nothing rendered over them yet). */
+  #serverContent = false;
 
   /** Resolves once the template has rendered for the first time. */
   readonly ready: Promise<void> = new Promise(resolve => {
@@ -84,6 +95,13 @@ export abstract class Component extends HTMLElement {
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
+  /**
+   * Custom element callback. On first connect, waits for children to be
+   * parsed, renders the main template (or keeps server-rendered content with
+   * `data-hydrate`) and resolves `ready`. Then calls `onConnected()`, restores
+   * a binding kept across a move, and binds from `data-source`/`data-list`.
+   * Subclasses that override it must call `super.connectedCallback()`.
+   */
   async connectedCallback(): Promise<void> {
     this.#lifecycle = new AbortController();
     if (!this.#hydrated) {
@@ -93,6 +111,7 @@ export abstract class Component extends HTMLElement {
       if (this.hasAttribute('data-hydrate') || !this.metadata?.templateKey) {
         // Keep server-rendered content and bind to it.
         this.#renderedTemplate = this.mainTemplateId;
+        this.#serverContent = true;
       } else if (this.#renderedTemplate === null) {
         await this.render(this.mainTemplateId);
       }
@@ -106,6 +125,11 @@ export abstract class Component extends HTMLElement {
     this.#bindFromAttributes();
   }
 
+  /**
+   * Custom element callback. Removes `listen()`/`delegate()` listeners and
+   * mixins, suspends the binding (it's restored if the element is connected
+   * again) and calls `onDisconnected()`.
+   */
   disconnectedCallback(): void {
     this.#lifecycle?.abort();
     this.#lifecycle = null;
@@ -147,9 +171,15 @@ export abstract class Component extends HTMLElement {
     });
   }
 
-  /** Apply a mixin to this component (or a child); destroyed on disconnect. */
-  protected useMixin(name: string, options: Record<string, unknown> = {}, element: HTMLElement = this): MixinInstance | null {
-    const instance = mixinRegistry.apply(element, name, options);
+  /**
+   * Apply a mixin to this component (or a child); destroyed on disconnect.
+   * A name in `BuiltInMixins` types the options and the instance; any other
+   * name returns a plain `MixinInstance`.
+   */
+  protected useMixin<N extends keyof BuiltInMixins>(name: N, options?: BuiltInMixins[N]['options'], element?: HTMLElement): BuiltInMixins[N]['instance'] | null;
+  protected useMixin<N extends string, O extends object = JsonObject>(name: N extends keyof BuiltInMixins ? never : N, options?: O, element?: HTMLElement): MixinInstance<O> | null;
+  protected useMixin(name: string, options: object = {}, element: HTMLElement = this): MixinInstance | null {
+    const instance = mixinRegistry.apply(element, name as string, options);
     if (instance) this.#mixins.push(instance);
     return instance;
   }
@@ -161,19 +191,20 @@ export abstract class Component extends HTMLElement {
    * events are CustomEvents; pick names the DOM doesn't use (e.g. `row-select`
    * rather than `select`), since native events bubble through components too.
    */
-  on<T = unknown>(event: string, handler: (detail: T, event: CustomEvent<T>) => void): () => void {
+  on<T = DataValue>(event: string, handler: (detail: T, event: CustomEvent<T>) => void): () => void {
     const listener = (e: Event): void => handler((e as CustomEvent<T>).detail, e as CustomEvent<T>);
     this.addEventListener(event, listener);
     return () => this.removeEventListener(event, listener);
   }
 
   /** Dispatch a bubbling CustomEvent. */
-  emit<T = unknown>(event: string, detail?: T): boolean {
+  emit<T = DataValue>(event: string, detail?: T): boolean {
     return this.dispatchEvent(new CustomEvent(event, { detail, bubbles: true, composed: true, cancelable: true }));
   }
 
   // ── Templates ────────────────────────────────────────────────────────────
 
+  /** The `defineComponent` options for this class, if it was registered with it. */
   protected get metadata(): ComponentMetadata | undefined {
     return getComponentMetadata(this.constructor as CustomElementConstructor);
   }
@@ -206,6 +237,7 @@ export abstract class Component extends HTMLElement {
     if (token !== this.#renderToken || !fragment) return false;
     this.replaceChildren(fragment);
     this.#renderedTemplate = templateId;
+    this.#serverContent = false;
     this.#items.clear();
     this.#sentinel = null;
     this.#observer?.disconnect();
@@ -320,9 +352,9 @@ export abstract class Component extends HTMLElement {
         console.error(`<${this.localName} data-list="${endpoint}">: unknown endpoint or missing data-type`);
         return;
       }
-      let filters: Record<string, unknown> = {};
+      let filters: ListFilters = {};
       try {
-        filters = JSON.parse(this.getAttribute('data-filters') ?? '{}');
+        filters = JSON.parse(this.getAttribute('data-filters') ?? '{}') as ListFilters;
       } catch {
         console.error(`<${this.localName}>: data-filters must be JSON`);
       }
@@ -347,7 +379,7 @@ export abstract class Component extends HTMLElement {
       store.setStatus(type, id, 'updating');
     } else {
       this.#setState('loading');
-      await this.#renderIfDefined(this.loadingTemplateId);
+      await this.#renderLoading();
     }
     try {
       await http.fetchEndpoint(endpoint, { id });
@@ -359,6 +391,12 @@ export abstract class Component extends HTMLElement {
         await this.showError(err);
       }
     }
+  }
+
+  /** Show the loading template, except over server-rendered content, which stays until the data arrives. */
+  async #renderLoading(): Promise<void> {
+    const hydrating = this.#serverContent || (this.#renderedTemplate === null && this.hasAttribute('data-hydrate'));
+    if (!hydrating) await this.#renderIfDefined(this.loadingTemplateId);
   }
 
   async #renderIfDefined(templateId: string): Promise<boolean> {
@@ -410,9 +448,9 @@ export abstract class Component extends HTMLElement {
       ...config,
       onChange: (field, value) => {
         const { store } = getRuntime();
-        const current = store.getData<Record<string, unknown>>(type, id) ?? {};
+        const current = store.getData<DataRecord>(type, id) ?? {};
         store.upsert(type, id, { ...current, [field]: value }, { source: 'local', merge: 'replace' });
-        this.emit('data-change', { type, id, field, value });
+        this.emit<DataChangeDetail>('data-change', { type, id, field, value });
       },
     };
   }
@@ -684,7 +722,7 @@ export abstract class Component extends HTMLElement {
     };
     // Mark as scheduled before asking for the frame, in case it runs at once.
     this.#virtualFrame = -1;
-    const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (setTimeout(run, 16) as unknown as number);
+    const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : Number(setTimeout(run, 16));
     if (this.#virtualFrame === -1) this.#virtualFrame = id;
   }
 
@@ -791,7 +829,7 @@ export abstract class Component extends HTMLElement {
   protected async fetchData<T>(fetcher: DataFetcher<T>): Promise<T | null> {
     this.error = null;
     this.#setState('loading');
-    await this.#renderIfDefined(this.loadingTemplateId);
+    await this.#renderLoading();
     try {
       const data = await fetcher();
       await this.#restoreMain();

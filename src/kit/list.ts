@@ -23,6 +23,11 @@ import { defineComponent } from '../components/decorators';
 import type { BindConfig, DisplayType, FieldBindConfig } from '../binding/types';
 import type { ListView } from '../data/types';
 
+/**
+ * `<a-list>`: a list configured entirely by attributes and child
+ * `<template>`s (`data-item`, `data-empty`, `data-loading`, `data-error`).
+ * Bind it with `data-list="endpoint"` (or call `bindList()` from code).
+ */
 export class List extends Component {
   #templates = new Map<string, DocumentFragment>();
   #container: HTMLElement | null = null;
@@ -62,6 +67,7 @@ export class List extends Component {
     return templateId === 'main' || this.#templates.has(templateId);
   }
 
+  /** The config read from the templates and attributes, with anything passed to `bind()`/`bindList()` on top. */
   protected override get bindConfig(): BindConfig {
     const fields: Record<string, FieldBindConfig> = {};
     const item = this.#templates.get('item');
@@ -76,7 +82,7 @@ export class List extends Component {
         attribute: el.getAttribute('data-attribute') ?? undefined,
       };
     }
-    return {
+    const derived: BindConfig = {
       fields,
       itemTemplate: 'item',
       emptyTemplate: this.#templates.has('empty') ? 'empty' : undefined,
@@ -85,6 +91,7 @@ export class List extends Component {
       infiniteScroll: this.hasAttribute('infinite') ? { threshold: Number(this.getAttribute('data-threshold')) || 300 } : false,
       virtualize: this.#virtualize(),
     };
+    return { ...derived, ...super.bindConfig };
   }
 
   /** `virtualize="css"` (or bare `virtualize`) or `virtualize="window"`, with `data-item-size` in px. */

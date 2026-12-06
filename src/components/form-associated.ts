@@ -22,7 +22,13 @@
 import { Component } from './component';
 import { uniqueId } from '../utils/dom';
 
+/**
+ * Base class for components that are form controls. Implement `focusTarget`,
+ * `serialize`, `parse` and `emptyValue`, and call `commitValue()` when the
+ * user changes the value. `V` is the value type.
+ */
 export abstract class FormAssociatedComponent<V = string> extends Component {
+  /** Tells the browser this element takes part in forms. */
   static formAssociated = true;
 
   /** `null` where `attachInternals` isn't supported; the component then works without a form. */
@@ -43,6 +49,17 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
   /** The value when nothing is chosen. */
   protected abstract emptyValue(): V;
 
+  /**
+   * Read back a value saved by back/forward restore when `serialize` returned
+   * `FormData`. The default parses the first string entry; override it when
+   * the value has several entries (a multi-select, for example).
+   */
+  protected parseFormData(state: FormData): V {
+    const first = [...state.values()].find((v): v is string => typeof v === 'string');
+    return first === undefined ? this.emptyValue() : this.parse(first);
+  }
+
+  /** The name the value is submitted under; reflects the `name` attribute. */
   get name(): string {
     return this.getAttribute('name') ?? '';
   }
@@ -50,10 +67,15 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
     this.setAttribute('name', value);
   }
 
+  /** The form this control belongs to, or `null`. */
   get form(): HTMLFormElement | null {
     return this.internals?.form ?? this.closest('form');
   }
 
+  /**
+   * The current value, or `emptyValue()` if none is set. Setting it doesn't
+   * fire events; the first value set becomes the value a form reset restores.
+   */
   get value(): V {
     return this.#value ?? this.emptyValue();
   }
@@ -62,6 +84,7 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
     this.commitValue(next, { silent: true });
   }
 
+  /** Reflects the `disabled` attribute. A disabled `<fieldset>` calls `onDisabledChange()` instead. */
   get disabled(): boolean {
     return this.hasAttribute('disabled');
   }
@@ -69,6 +92,7 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
     this.toggleAttribute('disabled', value);
   }
 
+  /** Reflects the `required` attribute; an empty value (see `isEmpty()`) is then invalid. */
   get required(): boolean {
     return this.hasAttribute('required');
   }
@@ -77,22 +101,27 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
     this.#revalidate();
   }
 
+  /** The control's `ValidityState`; `undefined` without `attachInternals`. */
   get validity(): ValidityState | undefined {
     return this.internals?.validity;
   }
 
+  /** The current error message, or `''` when valid. */
   get validationMessage(): string {
     return this.internals?.validationMessage ?? this.#errorMessage;
   }
 
+  /** Whether the control takes part in constraint validation. */
   get willValidate(): boolean {
     return this.internals?.willValidate ?? !this.disabled;
   }
 
+  /** `true` if valid; otherwise fires `invalid` (with `attachInternals`) and returns `false`. */
   checkValidity(): boolean {
     return this.internals ? this.internals.checkValidity() : !this.#errorMessage;
   }
 
+  /** Like `checkValidity()`, and the browser also shows the message. */
   reportValidity(): boolean {
     return this.internals ? this.internals.reportValidity() : !this.#errorMessage;
   }
@@ -114,7 +143,8 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
   protected commitValue(next: V, { silent = false }: { silent?: boolean } = {}): void {
     this.#value = next;
     const submitted = this.serialize(next);
-    this.internals?.setFormValue(submitted, typeof submitted === 'string' ? submitted : null);
+    // The state is saved for back/forward restore; FormData is a valid state too.
+    this.internals?.setFormValue(submitted, submitted);
     this.#revalidate();
     this.onValueChange(next);
     if (!silent) {
@@ -166,6 +196,7 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
     this.#revalidate();
   }
 
+  /** `focusTarget`, or `null` if it can't be resolved yet (before the template renders). */
   protected focusTargetOrNull(): HTMLElement | null {
     try {
       return this.focusTarget;
@@ -174,6 +205,7 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
     }
   }
 
+  /** Connects as a `Component`, then links `<label for>` elements and computes validity once rendered. */
   override connectedCallback(): Promise<void> {
     const done = super.connectedCallback();
     void this.ready.then(() => {
@@ -199,11 +231,13 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
 
   // ── Form callbacks ───────────────────────────────────────────────────────
 
+  /** Form reset: restores the first value set (or `emptyValue()`) and clears the touched state. */
   formResetCallback(): void {
     this.#touched = false;
     this.commitValue(this.#default ?? this.emptyValue(), { silent: true });
   }
 
+  /** A surrounding `<fieldset>` or form was disabled or enabled: sets `data-form-disabled` and calls `onDisabledChange()`. */
   formDisabledCallback(disabled: boolean): void {
     this.toggleAttribute('data-form-disabled', disabled);
     this.onDisabledChange(disabled || this.disabled);
@@ -212,7 +246,9 @@ export abstract class FormAssociatedComponent<V = string> extends Component {
   /** Called when the component, or the fieldset around it, is enabled or disabled. */
   protected onDisabledChange(_disabled: boolean): void {}
 
-  formStateRestoreCallback(state: unknown): void {
+  /** Back/forward or autofill restore: parses a saved string with `parse()`, or saved `FormData` with `parseFormData()`. */
+  formStateRestoreCallback(state: string | File | FormData | null): void {
     if (typeof state === 'string') this.commitValue(this.parse(state), { silent: true });
+    else if (typeof FormData !== 'undefined' && state instanceof FormData) this.commitValue(this.parseFormData(state), { silent: true });
   }
 }

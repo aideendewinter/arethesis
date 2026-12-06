@@ -215,6 +215,27 @@ describe('<a-kanban> details', () => {
     expect(input.value).toBe('');
   });
 
+  it('keeps two boards without ids apart: unique heading ids, no drags between them', async () => {
+    document.body.replaceChildren();
+    const first = await mount();
+    const second = await mount();
+    const ids = Array.from(document.querySelectorAll('a-kanban h2')).map(h => h.id);
+    expect(new Set(ids).size).toBe(4);
+    for (const section of document.querySelectorAll('a-kanban section')) {
+      expect(document.getElementById(section.getAttribute('aria-labelledby')!)!.closest('section')).toBe(section);
+    }
+    // Pick up the first board's last card and try to move it right, past its last column.
+    const card = first.board.cardElement('c')!;
+    card.focus();
+    const press = (k: string) => card.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    press(' ');
+    press('ArrowRight');
+    expect(first.board.contains(card)).toBe(true);
+    press('Escape');
+    expect(second.board.querySelectorAll('li')).toHaveLength(3);
+    document.body.replaceChildren();
+  });
+
   it('rebuilds when moved in the DOM, and loads its list', async () => {
     const app = getArethesis();
     const fetch = mockFetch(() => ({ body: tasks }));

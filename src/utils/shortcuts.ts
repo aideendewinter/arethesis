@@ -34,10 +34,12 @@
  * @module utils/shortcuts
  */
 
-import { topLayer, type Layer } from './layers';
+import { layerAtEscape } from './layers';
 import { html, setHtml } from './html';
 
+/** One shortcut: what it does, and how it's listed and when it fires. */
 export interface ShortcutBinding {
+  /** Called with the key event. Return `false` to leave the key's default action alone; otherwise it's prevented. */
   run: (event?: KeyboardEvent) => void | boolean | Promise<void>;
   /** Shown in help and the command palette; unlabelled shortcuts aren't listed. */
   label?: string;
@@ -51,8 +53,10 @@ export interface ShortcutBinding {
   repeat?: boolean;
 }
 
+/** Shortcuts by key (`'Mod+s'`, `'?'`, `'Escape'`): a binding, or just its `run` function. */
 export type ShortcutMap = Record<string, ShortcutBinding | ShortcutBinding['run']>;
 
+/** Options for {@link shortcuts}. */
 export interface ShortcutOptions {
   /** Only for key presses inside this element. @default the whole document */
   scope?: Element;
@@ -133,26 +137,12 @@ function inTextField(target: EventTarget | null): boolean {
   return (target.constructor as { formAssociated?: boolean }).formAssociated === true;
 }
 
-// The layer on top when the key went down, before anything closed in response.
-const layerAtKeydown = new WeakMap<Event, Layer | null>();
 let installed = 0;
-const onCapture = (e: Event): void => {
-  if ((e as KeyboardEvent).key === 'Escape') layerAtKeydown.set(e, topLayer());
-};
 
 function onKeydown(e: KeyboardEvent): void {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const layer = layerAtKeydown.has(e) ? layerAtKeydown.get(e)! : topLayer();
-    if (layer) {
-      // Popups and dialogs close themselves; app layers are ours to close.
-      if (layer.kind === 'app' && layer.close) {
-        e.preventDefault();
-        layer.close();
-      }
-      return;
-    }
-  }
+  // While anything is open, Escape is its (layers.ts closes app layers).
+  if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && layerAtEscape(e)) return;
   const field = inTextField(e.target);
   for (let r = registrations.length - 1; r >= 0; r--) {
     for (const entry of registrations[r]) {
@@ -178,7 +168,6 @@ export function shortcuts(map: ShortcutMap, options: ShortcutOptions = {}): () =
     scope: options.scope ?? null,
   }));
   if (installed++ === 0) {
-    document.addEventListener('keydown', onCapture, true);
     document.addEventListener('keydown', onKeydown);
   }
   registrations.push(entries);
@@ -189,7 +178,6 @@ export function shortcuts(map: ShortcutMap, options: ShortcutOptions = {}): () =
     const i = registrations.indexOf(entries);
     if (i >= 0) registrations.splice(i, 1);
     if (--installed === 0) {
-      document.removeEventListener('keydown', onCapture, true);
       document.removeEventListener('keydown', onKeydown);
     }
   };
@@ -212,7 +200,6 @@ export function shortcutKeys(keys: string): string[] {
     [p.shift, 'shift', 'Shift'],
     [p.meta, 'meta', apple ? '⌘' : 'Meta'],
   ];
-  if (apple) mods.unshift(mods.splice(0, 1)[0]); // ⌃ ⌥ ⇧ ⌘, the Apple order
   for (const [on, name, label] of mods) if (on) out.push(apple ? SYMBOLS_APPLE[name] : label);
   out.push(NAMES[p.key] ?? (p.char ? p.key.toUpperCase() : p.key));
   return out;
@@ -223,15 +210,25 @@ export function formatShortcut(keys: string): string {
   return shortcutKeys(keys).join(isApplePlatform() ? '' : '+');
 }
 
+/** A labelled shortcut, as {@link shortcutList} reports it. */
 export interface ShortcutInfo {
+  /** The key as registered, e.g. `'Mod+s'`. Format it with {@link formatShortcut}. */
   keys: string;
+  /** The binding's label. */
   label: string;
+  /** The binding's group (`'General'` when it has none). */
   group: string;
+  /** The binding's `run` function. */
   run: ShortcutBinding['run'];
 }
 
 /** Every labelled, enabled shortcut, grouped (newest registration first within a group). */
-export function shortcutList(): Array<{ group: string; shortcuts: ShortcutInfo[] }> {
+export function shortcutList(): Array<{
+  /** The group heading. */
+  group: string;
+  /** Its shortcuts. */
+  shortcuts: ShortcutInfo[];
+}> {
   const groups = new Map<string, ShortcutInfo[]>();
   const seen = new Set<string>();
   for (let r = registrations.length - 1; r >= 0; r--) {
@@ -267,10 +264,27 @@ function heading(level: number, text: string) {
 
 /** The shape `<a-command-palette>` takes (`palette.addSource(shortcutSource())`). */
 export interface ShortcutPaletteSource {
+  /** The source id. */
   id: string;
+  /** The heading the palette shows for these commands. */
   label: string;
+  /** Sort order among the palette's sources. */
   order?: number;
-  commands: () => Array<{ id: string; title: string; subtitle?: string; shortcut?: string; keywords?: string[]; run: () => void }>;
+  /** The commands, read each time the palette asks. */
+  commands: () => Array<{
+    /** `shortcut:<keys>:<label>`. */
+    id: string;
+    /** The shortcut's label. */
+    title: string;
+    /** Its group, unless that's `'General'`. */
+    subtitle?: string;
+    /** The keys, formatted for this platform. */
+    shortcut?: string;
+    /** Extra search terms (the group). */
+    keywords?: string[];
+    /** Runs the shortcut. */
+    run: () => void;
+  }>;
 }
 
 /** The labelled shortcuts as command palette entries, with their keys as hints. */

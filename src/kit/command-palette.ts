@@ -20,7 +20,8 @@
  * - Sources can be static lists or search functions (sync or async).
  *
  * Attributes: `hotkey` (default `k`; set `hotkey=""` to turn the shortcut
- * off), `placeholder`. Events: `palette:open`, `palette:close`, `palette:run` `{ command }`.
+ * off), `placeholder`. Events: `palette:open`, `palette:close`, `palette:run` `{ command }`,
+ * `palette:error` `{ source, error }` (a source's search failed).
  *
  * @module kit/command-palette
  */
@@ -32,9 +33,14 @@ import { fuzzyFilter, highlightMatch as highlight, type FuzzyMatch } from '../ut
 import { uniqueId } from '../utils/dom';
 import { safeStorage } from '../utils/storage';
 import { modal, type Modal } from './internal/modal';
+import { toError } from '../utils/errors';
+import type { DataRecord, JsonValue } from '../utils/values';
 
+/** A command in the palette. */
 export interface PaletteCommand {
+  /** Unique across sources; used to remember recent commands. */
   id: string;
+  /** The text shown and matched. */
   title: string;
   /** Shown under the title, and searched (with less weight). */
   subtitle?: string;
@@ -44,10 +50,13 @@ export interface PaletteCommand {
   shortcut?: string;
   /** A short glyph shown before the title. */
   icon?: string;
+  /** Called when the command is picked, after the palette closes. */
   run: () => void | Promise<void>;
 }
 
+/** A group of commands: a fixed list, a search function, or both. */
 export interface PaletteSource {
+  /** Unique; adding a source with the same id replaces it. */
   id: string;
   /** Group heading. */
   label: string;
@@ -61,11 +70,23 @@ export interface PaletteSource {
   order?: number;
 }
 
+/** The events `<a-command-palette>` fires, by name, with their `detail`. */
+export interface PaletteEvents {
+  /** It opened. */
+  'palette:open': Record<string, never>;
+  /** It closed, by any means. */
+  'palette:close': Record<string, never>;
+  /** A command was picked, just before its `run` is called. */
+  'palette:run': { command: PaletteCommand };
+  /** A source's `search` failed. `source` is the source's `id`. */
+  'palette:error': { source: string; error: Error };
+}
+
 const RECENT_KEY = 'ar-palette-recent';
 
 function loadRecent(): string[] {
   try {
-    const ids: unknown = JSON.parse(safeStorage('local').get(RECENT_KEY) ?? '[]');
+    const ids = JSON.parse(safeStorage('local').get(RECENT_KEY) ?? '[]') as JsonValue;
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
   } catch {
     return [];
@@ -77,8 +98,8 @@ function saveRecent(ids: string[]): void {
   safeStorage('local').set(RECENT_KEY, JSON.stringify(ids.slice(0, 8)));
 }
 
-/** A source that searches objects of one type in the store. */
-export function storeSource<T>(options: {
+/** A source that searches objects of one type in the store. `T` is the shape of their data. */
+export function storeSource<T extends object = DataRecord>(options: {
   type: string;
   label: string;
   title: (data: T) => string;
@@ -116,6 +137,7 @@ interface Row {
   field?: number;
 }
 
+/** `<a-command-palette>`: a keyboard-first launcher for commands and data. */
 export class CommandPalette extends Component {
   #sources = new Map<string, PaletteSource>();
   #dialog!: HTMLDialogElement;
@@ -130,10 +152,12 @@ export class CommandPalette extends Component {
   #built = false;
   #id = uniqueId('ar-palette');
 
+  /** `placeholder` is passed on to the search input. */
   static get observedAttributes(): string[] {
     return ['placeholder'];
   }
 
+  /** Updates the search input's placeholder. */
   attributeChangedCallback(): void {
     if (this.#built) this.#input.placeholder = this.getAttribute('placeholder') ?? 'Type a command or search…';
   }
@@ -142,13 +166,18 @@ export class CommandPalette extends Component {
   addSource(source: PaletteSource): () => void {
     this.#sources.set(source.id, source);
     if (this.isOpen) void this.#update();
-    return () => this.#sources.delete(source.id);
+    // Only remove this source, not one that has since replaced it.
+    return () => {
+      if (this.#sources.get(source.id) === source) this.removeSource(source.id);
+    };
   }
 
+  /** Remove the source with this id. */
   removeSource(id: string): void {
     this.#sources.delete(id);
   }
 
+  /** Whether the palette is open. */
   get isOpen(): boolean {
     return this.#built && this.#dialog.open;
   }
@@ -210,6 +239,7 @@ export class CommandPalette extends Component {
     this.emit('palette:open', {});
   }
 
+  /** Close the palette. Focus returns where it was. */
   close(): void {
     if (this.isOpen) this.#modal!.close();
   }
@@ -230,19 +260,27 @@ export class CommandPalette extends Component {
         }
       }
     } else {
-      for (const s of sources) {
+      // Start every search at once; a failing one only loses its own results.
+      const searches = sources.map(s => {
+        if (!s.search) return Promise.resolve([]);
+        return Promise.resolve()
+          .then(() => s.search!(query))
+          .catch((error: unknown) => {
+            if (token === this.#searchToken) this.emit<PaletteEvents['palette:error']>('palette:error', { source: s.id, error: toError(error) });
+            return [];
+          });
+      });
+      const results = await Promise.all(searches);
+      if (token !== this.#searchToken) return;
+      sources.forEach((s, i) => {
         let found: Row[] = [];
         if (s.commands) {
           found = fuzzyFilter(query, s.commands(), c => [c.title, [c.subtitle ?? '', ...(c.keywords ?? [])].join(' ')])
             .map(({ item, match, field }) => ({ command: item, group: s.label, match, field }));
         }
-        if (s.search) {
-          const result = await s.search(query);
-          if (token !== this.#searchToken) return;
-          found.push(...result.map(c => ({ command: c, group: s.label, match: fuzzyFilter(query, [c], x => x.title)[0]?.match })));
-        }
+        found.push(...results[i].map(c => ({ command: c, group: s.label, match: fuzzyFilter(query, [c], x => x.title)[0]?.match })));
         rows.push(...found.slice(0, s.limit ?? 8));
-      }
+      });
     }
     if (token !== this.#searchToken) return;
     this.#rows = rows;
@@ -347,7 +385,7 @@ export class CommandPalette extends Component {
     this.#recent = [row.command.id, ...this.#recent.filter(id => id !== row.command.id)];
     saveRecent(this.#recent);
     this.close();
-    this.emit('palette:run', { command: row.command });
+    this.emit<PaletteEvents['palette:run']>('palette:run', { command: row.command });
     await row.command.run();
   }
 }

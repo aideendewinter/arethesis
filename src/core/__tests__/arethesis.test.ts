@@ -176,6 +176,79 @@ describe('Arethesis', () => {
     const { app } = setup(() => ({}));
     await expect(app.login({})).rejects.toThrow(/No auth/);
   });
+  it('can be initialized again after destroy (regression)', async () => {
+    const { app, fetch } = setup(() => ({ body: {} }));
+    await app.init({ http: { fetch }, auth: { loginUrl: '/l', refreshUrl: '/r', storage: 'memory' }, persistence: { dbName: `reinit-${++db}` }, mixins: false });
+    expect(app.auth).not.toBeNull();
+    app.destroy();
+    expect(app.isInitialized).toBe(false);
+    expect(app.auth).toBeNull();
+    expect(app.persistence).toBeNull();
+    const ready = vi.fn();
+    app.on('ready', ready);
+    await app.init({ http: { fetch }, persistence: false, mixins: false });
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(app.isInitialized).toBe(true);
+    app.destroy();
+  });
+
+  it('closes open collaboration sessions on destroy', async () => {
+    const { app, fetch } = setup(() => ({ body: {} }));
+    await app.init({
+      http: { fetch },
+      persistence: false,
+      mixins: false,
+      autoConnect: false,
+      websocket: { url: 'wss://api.example.com/ws', socketFactory: u => new FakeWebSocket(u) as unknown as WebSocket, pingInterval: 0 },
+    });
+    const closeAll = vi.spyOn(app.collab, 'closeAll');
+    app.destroy();
+    expect(closeAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops saved objects of types that no longer persist (regression)', async () => {
+    const name = `nopersist-${++db}`;
+    const first = setup(() => ({ body: {} }));
+    await first.app.init({ http: { fetch: first.fetch }, persistence: { dbName: name }, mixins: false });
+    first.app.store.upsert('Secret', '1', { id: 1 });
+    await first.app.persistence!.flush();
+    first.app.destroy();
+    await flush();
+
+    const second = setup(() => ({ body: {} }));
+    await second.app.init({ http: { fetch: second.fetch }, persistence: { dbName: name }, mixins: false, types: [{ name: 'Secret', persist: false }] });
+    expect(second.app.store.has('Secret', '1')).toBe(false);
+    expect(await second.app.persistence!.count()).toBe(0);
+    second.app.destroy();
+  });
+  it('resolves a relative WebSocket URL like the SSE URL (regression)', async () => {
+    const token = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 });
+    const ws = (u: string) => new FakeWebSocket(u) as unknown as WebSocket;
+    const opts = { persistence: false, mixins: false, autoConnect: false } as const;
+
+    const { app, fetch } = setup(() => ({ body: {} }));
+    await app.init({ ...opts, http: { baseUrl: 'https://api.example.com/v1', fetch }, auth: { loginUrl: '/l', refreshUrl: '/r', storage: 'memory' }, websocket: { url: '/ws', socketFactory: ws, pingInterval: 0 } });
+    app.auth!.setTokens(token);
+    app.connect();
+    await flush(5);
+    expect(FakeWebSocket.instances.at(-1)!.url).toBe(`wss://api.example.com/v1/ws?token=${token}`);
+    app.destroy();
+
+    const page = setup(() => ({ body: {} }));
+    await page.app.init({ ...opts, http: { fetch: page.fetch }, websocket: { url: '/socket', socketFactory: ws, pingInterval: 0 } });
+    page.app.connect();
+    await flush(5);
+    expect(FakeWebSocket.instances.at(-1)!.url).toBe(new URL('/socket', location.href).href.replace(/^http/, 'ws'));
+    page.app.destroy();
+
+    const absolute = setup(() => ({ body: {} }));
+    await absolute.app.init({ ...opts, http: { baseUrl: 'https://api.example.com', fetch: absolute.fetch }, websocket: { url: 'wss://push.example.net/ws', socketFactory: ws, pingInterval: 0 } });
+    absolute.app.connect();
+    await flush(5);
+    expect(FakeWebSocket.instances.at(-1)!.url).toBe('wss://push.example.net/ws');
+    absolute.app.destroy();
+  });
+
 });
 
 describe('optional modules', () => {
@@ -188,5 +261,15 @@ describe('optional modules', () => {
     } finally {
       hooks.setRealtime(saved);
     }
+  });
+
+});
+
+describe('exports', () => {
+  it('exports the OptimisticEvents type from arethesis/core (regression)', async () => {
+    const core = await import('../index');
+    const events: import('../index').OptimisticEvents['commit'] = { id: 'op_1', kind: 'create', type: 'T', objectId: 'temp', resultId: '1' };
+    expect(events.resultId).toBe('1');
+    expect(core.OptimisticUpdateManager).toBeDefined();
   });
 });

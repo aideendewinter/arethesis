@@ -30,7 +30,8 @@ import { Component } from '../components/component';
 import { defineComponent } from '../components/decorators';
 import { getRuntime } from '../components/runtime';
 import type { BindConfig, DisplayType, FieldBindConfig, FieldValidationConfig } from '../binding/types';
-import type { ListView, ListViewConfig, SortConfig, StoredObject } from '../data/types';
+import type { ListFilters, ListView, ListViewConfig, SortConfig, StoredObject } from '../data/types';
+import type { DataRecord } from '../utils/values';
 import type { MixinInstance } from '../mixins/types';
 import { mixinRegistry } from '../mixins/registry';
 import { gridNavigationMixin } from '../mixins/grid-navigation';
@@ -40,21 +41,39 @@ import { announce } from '../mixins/utils';
 import { openCellEditor, type CellEditor, type CellMove } from './cell-editor';
 import { caretAt, textOffset } from '../utils/text-ranges';
 
+/** One column of an `<a-data-table>`. */
 export interface DataTableColumn {
+  /** The object field shown in this column. Also the column's key (`data-col`). */
   field: string;
+  /** Header text, and the editor's accessible name. */
   label: string;
+  /** How the value is displayed (`'currency'`, `'date'`, `'badge'`, …). `number`, `currency` and `date` also pick the editor's input type. @default 'text' */
   displayType?: DisplayType;
   /** Extra binding options (format, currency, locale, …). */
   bind?: Omit<FieldBindConfig, 'selector' | 'field'>;
+  /** Show a sort button in the header. Clicking it sorts ascending, then toggles the direction. @default false */
   sortable?: boolean;
   /** Allow inline editing (a click, Enter, F2, or typing). */
-  editable?: boolean | { type?: 'text' | 'number' | 'date' | 'email' | 'url' | 'select'; choices?: string[]; validation?: FieldValidationConfig };
+  editable?: boolean | {
+    /** The editor's input type. @default inferred from `displayType` (`number`, `date`), else `'text'` */
+    type?: 'text' | 'number' | 'date' | 'email' | 'url' | 'select';
+    /** The options of a `'select'` editor. */
+    choices?: string[];
+    /** Rules checked before saving; an invalid value keeps the editor open with the message. */
+    validation?: FieldValidationConfig;
+  };
   /** Initial width, e.g. `'12rem'`. */
   width?: string;
+  /** Text alignment of the header and cells (set as `data-align`). */
   align?: 'start' | 'center' | 'end';
 }
 
-export interface DataTableConfig {
+/**
+ * What `DataTable.configure()` takes. `Row` is the shape of the objects in
+ * the list, which types the `save` function.
+ */
+export interface DataTableConfig<Row extends object = DataRecord> {
+  /** The columns, in order. */
   columns: DataTableColumn[];
   /** A ListView, or a config to create one. */
   list: ListView | ListViewConfig;
@@ -63,7 +82,12 @@ export interface DataTableConfig {
    * registered endpoint with `{ [field]: value }` and `:id` filled in. Edits are
    * applied optimistically and rolled back on failure.
    */
-  save?: { endpoint: string; method?: 'PATCH' | 'PUT' | 'POST' } | ((id: string, changes: Record<string, unknown>) => Promise<unknown>);
+  save?: {
+    /** Name of a registered endpoint. Its URL's `:id` is filled with the row id. */
+    endpoint: string;
+    /** HTTP method. @default the endpoint's method, else 'PATCH' */
+    method?: 'PATCH' | 'PUT' | 'POST';
+  } | ((id: string, changes: Partial<Row>) => Promise<Partial<Row> | void>);
   /** Accessible table caption. */
   caption?: string;
   /** Where Enter goes after saving an edit: stay on the cell, or move down. @default 'none' */
@@ -76,7 +100,32 @@ export interface DataTableConfig {
    * Render only the rows on screen, for long lists. Rows must be one height;
    * set `rowHeight` if they aren't measured right. @default false
    */
-  virtualize?: boolean | { rowHeight?: number; overscan?: number };
+  virtualize?: boolean | {
+    /** Row height in px. @default measured from the first row */
+    rowHeight?: number;
+    /** Rows rendered beyond each edge of the screen. @default 8 */
+    overscan?: number;
+  };
+}
+
+/** Detail of the `row-select` event. */
+export interface DataTableRowSelectDetail {
+  /** The selected row's id. */
+  id: string;
+}
+
+/** Detail of the `save` event. */
+export interface DataTableSaveDetail<Row extends object = DataRecord> {
+  /** The edited row's id. */
+  id: string;
+  /** The saved fields. */
+  changes: Partial<Row>;
+}
+
+/** Detail of the `save-error` event. */
+export interface DataTableSaveErrorDetail<Row extends object = DataRecord> extends DataTableSaveDetail<Row> {
+  /** Why saving failed (often an `HttpError`). The change has been rolled back. */
+  error: Error;
 }
 
 const HTML = `
@@ -97,21 +146,29 @@ const HTML = `
 <template id="error"><tr class="ar-table__error"><td colspan="999"><span data-error-message></span> <button type="button" class="ar-button" data-retry>Retry</button></td></tr></template>
 `;
 
+/**
+ * `<a-data-table>`: an ARIA grid over a ListView, with sorting, infinite
+ * scroll, resizable columns and inline editing. Call `configure()` to set it up.
+ *
+ * Events: `row-select` (`{ id }`), `save` (`{ id, changes }`) and
+ * `save-error` (`{ id, changes, error }`).
+ */
 export class DataTable extends Component {
-  #config: DataTableConfig | null = null;
+  #config: DataTableConfig<object> | null = null;
   #view: ListView | null = null;
   #instances: MixinInstance[] = [];
   #selected: string | null = null;
   #editor: CellEditor | null = null;
 
-  /** Configure columns and the data source. */
-  configure(config: DataTableConfig): void {
+  /** Configure columns and the data source. `Row` types the `save` function. */
+  configure<Row extends object = DataRecord>(config: DataTableConfig<Row>): void {
     this.#config = config;
     const { listViews } = getRuntime();
     this.#view = 'ids' in config.list ? config.list : listViews.getOrCreate(config.list);
     void this.ready.then(() => this.#setup());
   }
 
+  /** The ListView the table shows, once configured. */
   get view(): ListView | null {
     return this.#view;
   }
@@ -122,7 +179,7 @@ export class DataTable extends Component {
   }
 
   /** Change filters (reloads from the first page). */
-  setFilters(filters: Record<string, unknown>): Promise<void> {
+  setFilters(filters: ListFilters): Promise<void> {
     if (!this.#view) return Promise.resolve();
     return getRuntime().listViews.update(this.#view.id, { filters });
   }
@@ -170,6 +227,13 @@ export class DataTable extends Component {
     if (grid) this.#instances.push(grid);
     this.listen(table, 'grid:edit', (e: Event) => {
       const { cell, key } = (e as CustomEvent<{ cell: HTMLElement; key?: string }>).detail;
+      // Enter or Space on a sortable header sorts (grid-navigation would otherwise swallow the key).
+      const sort = cell.matches('th') ? cell.querySelector<HTMLButtonElement>('.ar-table__sort') : null;
+      if (sort && (key === 'Enter' || key === ' ')) {
+        e.preventDefault();
+        sort.click();
+        return;
+      }
       // Tell grid-navigation we put the typed character in the editor ourselves.
       if (this.#edit(cell, key)) e.preventDefault();
     });
@@ -201,6 +265,10 @@ export class DataTable extends Component {
     const row = this.querySelector('thead tr');
     if (!config || !row) return;
     const sort = this.#view?.sort[0];
+    // Re-rendering the header replaces its cells; keep focus on the same column.
+    const focused = row.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const focusedCol = focused?.closest<HTMLElement>('th')?.dataset.col;
+    const focusedButton = focused?.matches('button') ?? false;
     row.replaceChildren(...config.columns.map((col, index) => {
       const th = document.createElement('th');
       th.scope = 'col';
@@ -232,6 +300,15 @@ export class DataTable extends Component {
       if (resize) this.#instances.push(resize);
       return th;
     }));
+    if (focusedCol !== undefined) {
+      const th = row.querySelector<HTMLElement>(`th[data-col="${cssEscape(focusedCol)}"]`);
+      const button = focusedButton ? th?.querySelector('button') : null;
+      if (button) button.focus();
+      else if (th) {
+        th.tabIndex = 0;
+        th.focus();
+      }
+    }
   }
 
   protected override async loadTemplate(templateId: string): Promise<DocumentFragment | null> {
@@ -272,7 +349,7 @@ export class DataTable extends Component {
     // Count the header row; -1 means "unknown" while more pages may follow.
     const rows = view.totalCount ?? (view.hasMore ? undefined : view.ids.length);
     if (table) table.setAttribute('aria-rowcount', String(rows === undefined ? -1 : rows + 1));
-    (mixinRegistry.get(table as HTMLElement, 'grid-navigation')?.refresh as (() => void) | undefined)?.();
+    if (table) mixinRegistry.get(table, 'grid-navigation')?.refresh();
     if (!status) return;
     const shown = view.ids.length;
     status.textContent = view.status === 'loading' ? 'Loading…'
@@ -284,7 +361,7 @@ export class DataTable extends Component {
   #select(id: string): void {
     this.#selected = id;
     this.querySelectorAll('tbody tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.getAttribute('data-id') === id)));
-    this.emit('row-select', { id });
+    this.emit<DataTableRowSelectDetail>('row-select', { id });
   }
 
   /** The cell being edited, if any. */
@@ -311,7 +388,7 @@ export class DataTable extends Component {
     const opts = typeof col.editable === 'object' ? col.editable : {};
     const { store } = getRuntime();
     const type = this.#view!.type;
-    const raw = store.getData<Record<string, unknown>>(type, id)?.[field];
+    const raw = store.getData(type, id)?.[field];
     const isNumber = opts.type === 'number' || col.displayType === 'number' || col.displayType === 'currency';
     const inputType = opts.type ?? (isNumber ? 'number' : col.displayType === 'date' ? 'date' : 'text');
     const typed = !!key && key.length === 1;
@@ -368,21 +445,21 @@ export class DataTable extends Component {
     target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
-  async #save(type: string, id: string, changes: Record<string, unknown>): Promise<void> {
+  async #save(type: string, id: string, changes: DataRecord): Promise<void> {
     const save = this.#config?.save;
     const app = getRuntime();
-    const apiCall = async (): Promise<Record<string, unknown> | void> => {
+    const apiCall = async (): Promise<object | void> => {
       if (!save) return;
-      if (typeof save === 'function') return (await save(id, changes)) as Record<string, unknown> | void;
+      if (typeof save === 'function') return save(id, changes);
       const endpoint = app.http.getEndpoint(save.endpoint);
       if (!endpoint) throw new Error(`Unknown endpoint "${save.endpoint}"`);
-      return app.http.request<Record<string, unknown> | void>({ url: endpoint.url, method: save.method ?? endpoint.method ?? 'PATCH', params: { id }, body: changes });
+      return app.http.request<DataRecord | void>({ url: endpoint.url, method: save.method ?? endpoint.method ?? 'PATCH', params: { id }, body: changes });
     };
     try {
-      await app.optimistic.update(type, id, changes, apiCall);
-      this.emit('save', { id, changes });
+      await app.optimistic.update<object>(type, id, changes, apiCall);
+      this.emit<DataTableSaveDetail>('save', { id, changes });
     } catch (error) {
-      this.emit('save-error', { id, changes, error });
+      this.emit<DataTableSaveErrorDetail>('save-error', { id, changes, error: error instanceof Error ? error : new Error(String(error)) });
       const row = this.itemElement(id);
       row?.classList.add('is-error');
       setTimeout(() => row?.classList.remove('is-error'), 1500);

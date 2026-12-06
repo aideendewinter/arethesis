@@ -6,7 +6,8 @@
 
 const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 const SAFE_IMAGE_PROTOCOLS = new Set(['http:', 'https:', 'blob:']);
-const DATA_IMAGE = /^data:image\/(png|gif|jpe?g|webp|avif|svg\+xml);/i;
+// Raster types only: SVG can carry script. The declared type decides, not the payload.
+const DATA_IMAGE = /^data:image\/(png|gif|jpe?g|webp|avif);/i;
 
 /**
  * Return the URL if it is safe for the given use, or `''` otherwise.
@@ -31,7 +32,7 @@ export function sanitizeUrl(value: unknown, kind: 'link' | 'image' = 'link'): st
   }
   const protocol = `${schemeMatch[1].toLowerCase()}:`;
   if (kind === 'image') {
-    if (protocol === 'data:') return DATA_IMAGE.test(normalized) && !/svg/i.test(normalized) ? raw : '';
+    if (protocol === 'data:') return DATA_IMAGE.test(normalized) ? raw : '';
     return SAFE_IMAGE_PROTOCOLS.has(protocol) ? raw : '';
   }
   return SAFE_LINK_PROTOCOLS.has(protocol) ? raw : '';

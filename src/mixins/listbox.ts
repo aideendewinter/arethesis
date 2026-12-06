@@ -19,18 +19,24 @@
  * @module mixins/listbox
  */
 
-import type { MixinInstance } from './types';
+import type { ListboxCommitDetail, ListboxInstance } from './types';
 import { emit } from './utils';
 import { uniqueId } from '../utils/dom';
 import { attachPopup } from './popup';
 
+/** One option of a {@link listboxMixin}. */
 export interface ListboxOption {
+  /** The value reported when it's picked. */
   value: string;
+  /** The text shown. @default the value */
   label?: string;
+  /** Shown but not selectable, and skipped by the keyboard. */
   disabled?: boolean;
 }
 
+/** Options for the `listbox` mixin. */
 export interface ListboxOptions {
+  /** The options, as values or {@link ListboxOption} objects. Required. */
   options: Array<string | ListboxOption>;
   /** The selected value. @default the first option */
   value?: string;
@@ -42,7 +48,16 @@ export interface ListboxOptions {
   container?: HTMLElement;
 }
 
-export function listboxMixin(element: HTMLElement, config: ListboxOptions): MixinInstance {
+/**
+ * Turn an element into a select-only combobox with a popup listbox. Returns
+ * an instance with `open()`, `close()`, `isOpen()`, `getValue()`,
+ * `getActiveValue()` and `setValue(value)`. Its content is replaced.
+ *
+ * @param element - The element that becomes the combobox button.
+ * @param config - See {@link ListboxOptions}.
+ */
+export function listboxMixin(element: HTMLElement, config: ListboxOptions): ListboxInstance {
+  if (!Array.isArray(config?.options)) throw new Error('listbox mixin needs an `options` array');
   const controller = new AbortController();
   const { signal } = controller;
   const options: ListboxOption[] = config.options.map(o => (typeof o === 'string' ? { value: o } : o));
@@ -77,13 +92,15 @@ export function listboxMixin(element: HTMLElement, config: ListboxOptions): Mixi
 
   const display = document.createElement('span');
   display.className = 'ar-listbox__value';
+  const originalContent = Array.from(element.childNodes);
+  const addedTabIndex = !element.hasAttribute('tabindex');
   element.replaceChildren(display);
   element.classList.add('ar-listbox__button');
   element.setAttribute('role', 'combobox');
   element.setAttribute('aria-haspopup', 'listbox');
   element.setAttribute('aria-controls', id);
   element.setAttribute('aria-expanded', 'false');
-  if (!element.hasAttribute('tabindex')) element.tabIndex = 0;
+  if (addedTabIndex) element.tabIndex = 0;
 
   const items = () => Array.from(list.children) as HTMLElement[];
 
@@ -131,7 +148,7 @@ export function listboxMixin(element: HTMLElement, config: ListboxOptions): Mixi
     render();
   }
 
-  function pick(index: number, key: string, shiftKey = false): void {
+  function pick(index: number, key: ListboxCommitDetail['key'], shiftKey = false): void {
     const option = options[index];
     if (!option || option.disabled) return;
     const changed = option.value !== value;
@@ -216,7 +233,7 @@ export function listboxMixin(element: HTMLElement, config: ListboxOptions): Mixi
   return {
     name: 'listbox',
     element,
-    options: config as unknown as Record<string, unknown>,
+    options: config,
     open: () => open(),
     close,
     isOpen: () => isOpen,
@@ -224,6 +241,7 @@ export function listboxMixin(element: HTMLElement, config: ListboxOptions): Mixi
     getValue: () => value,
     /** The option that is active (highlighted) while open. */
     getActiveValue: () => options[active]?.value,
+    /** Select a value without emitting events. */
     setValue: (next: string) => {
       value = next;
       active = Math.max(0, options.findIndex(o => o.value === next));
@@ -239,6 +257,8 @@ export function listboxMixin(element: HTMLElement, config: ListboxOptions): Mixi
       element.removeAttribute('aria-expanded');
       element.removeAttribute('aria-activedescendant');
       element.classList.remove('ar-listbox__button');
+      if (addedTabIndex) element.removeAttribute('tabindex');
+      element.replaceChildren(...originalContent);
     },
   };
 }

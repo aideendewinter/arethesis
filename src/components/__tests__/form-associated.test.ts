@@ -73,6 +73,17 @@ describe('FormAssociatedComponent', () => {
     expect(el.required).toBe(false);
   });
 
+  it('restores FormData state through parseFormData, by default from the first entry (regression)', async () => {
+    const el = await mount('<form><test-rating name="stars"></test-rating></form>');
+    const state = new FormData();
+    state.append('stars', '3');
+    state.append('stars', '5');
+    el.formStateRestoreCallback(state);
+    expect(el.value).toBe(3);
+    el.formStateRestoreCallback(new FormData());
+    expect(el.value).toBe(0);
+  });
+
   it('resets to its first value and restores saved state', async () => {
     const el = await mount('<test-rating name="stars"></test-rating>');
     el.value = 3;

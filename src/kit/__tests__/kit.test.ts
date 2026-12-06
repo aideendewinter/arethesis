@@ -9,6 +9,7 @@ import { Component } from '../../components/component';
 import { defineComponent } from '../../components/decorators';
 import { flush, mockFetch, type RouteHandler } from '../../../test/helpers';
 import { MockIntersectionObserver } from '../../../test/intersection';
+import { mixinRegistry } from '../../mixins/registry';
 
 function setup(handler: RouteHandler) {
   Arethesis.resetInstance();
@@ -124,6 +125,33 @@ describe('<a-data-table>', () => {
     expect(names(table)[0]).toBe('Person 5');
     await table.setFilters({ role: 'dev' });
     expect(fetch.calls.at(-1)!.url).toContain('role=dev');
+  });
+
+  it('sorts from the keyboard: Enter or Space on a sortable header, keeping focus there', async () => {
+    const { app, fetch } = tableApp();
+    const table = await mountTable(app);
+    const th = table.querySelector<HTMLElement>('th[data-col=name]')!;
+    th.tabIndex = 0;
+    th.focus();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    th.dispatchEvent(enter);
+    await flush(8);
+    expect(table.querySelector('th[data-col=name]')!.getAttribute('aria-sort')).toBe('ascending');
+    expect(document.activeElement).toBe(table.querySelector('th[data-col=name]'));
+    const button = table.querySelector<HTMLButtonElement>('th[data-col=name] button')!;
+    button.focus();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await flush(8);
+    expect(table.querySelector('th[data-col=name]')!.getAttribute('aria-sort')).toBe('descending');
+    expect(fetch.calls.at(-1)!.url).toContain('sort=name%3Adesc');
+    expect(document.activeElement).toBe(table.querySelector('th[data-col=name] button'));
+    // A header that isn't sortable does nothing.
+    const role = table.querySelector<HTMLElement>('th[data-col=role]')!;
+    role.tabIndex = 0;
+    role.focus();
+    role.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush(8);
+    expect(table.querySelector('th[data-col=name]')!.getAttribute('aria-sort')).toBe('descending');
   });
 
   it('selects rows with click and Space', async () => {
@@ -393,7 +421,7 @@ describe('<a-flex-view>', () => {
     expect(grow('a')).toBe('3.5');
     expect(grow('b')).toBe('0.5');
     pointer(ab, 'pointerup', 5000);
-    expect(app.store.getData<{ sizes: Record<string, unknown> }>('ArLayout', 'split')!.sizes).toEqual({ a: { grow: 3.5 }, b: { grow: 0.5 } });
+    expect(app.store.getData<{ sizes: Record<string, { grow?: number; height?: number }> }>('ArLayout', 'split')!.sizes).toEqual({ a: { grow: 3.5 }, b: { grow: 0.5 } });
   });
 
   it('decides rows from layout positions, ignoring panels that are still animating', async () => {
@@ -415,6 +443,27 @@ describe('<a-flex-view>', () => {
     expect(splitter('a').hidden).toBe(false); // b's left edge
     expect(splitter('b').hidden).toBe(true); // b ends its row: no splitter on its right
     expect(splitter('c').hidden).toBe(true);
+  });
+
+  it('rebuilds its reordering and resizing when moved in the DOM, keeping the saved layout', async () => {
+    const { app, view, splitter } = await splitView([{ key: 'a' }, { key: 'b' }]);
+    app.store.upsert('ArLayout', 'split', { order: ['b', 'a'], sizes: { a: { grow: 2 } } });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    host.appendChild(view); // disconnect, then connect again
+    await flush(5);
+    const container = view.querySelector<HTMLElement>('.ar-flex')!;
+    expect(mixinRegistry.get(container, 'sortable')).toBeDefined();
+    expect(Array.from(view.querySelectorAll<HTMLElement>('.ar-flex__panel')).map(p => p.dataset.key)).toEqual(['b', 'a']);
+    expect(view.querySelector<HTMLElement>('[data-key=a]')!.style.flexGrow).toBe('2');
+    layout(view, { b: [0, 0, 500], a: [500, 0, 500] });
+    container.dispatchEvent(new CustomEvent('sortable:end'));
+    await flush(2);
+    const resized = vi.fn();
+    view.on('panel-resize', resized);
+    splitter('b').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(resized).toHaveBeenCalled();
+    host.remove();
   });
 
   it('resizes from the keyboard: arrows, Shift for bigger steps, Home and End', async () => {
@@ -499,7 +548,7 @@ describe('<a-flex-view>', () => {
     expect(view.querySelector('[data-key=b] .ar-flex__splitter')).toBeNull(); // not resizable
     a.style.height = '320px'; // as the resizable mixin leaves it
     a.dispatchEvent(new CustomEvent('resizable:end', { bubbles: true }));
-    expect(app.store.getData<{ sizes: Record<string, unknown> }>('ArLayout', 'dash')!.sizes.a).toEqual({ height: 320 });
+    expect(app.store.getData<{ sizes: Record<string, { grow?: number; height?: number }> }>('ArLayout', 'dash')!.sizes.a).toEqual({ height: 320 });
     // A new instance restores order and size.
     view.remove();
     const again = document.createElement('a-flex-view') as FlexView;
@@ -522,6 +571,21 @@ describe('<a-flex-view>', () => {
 });
 
 describe('<a-list>', () => {
+  it('applies a binding config passed to bindList() over the one from its templates', async () => {
+    const { app } = setup(() => ({ body: people.slice(0, 2) }));
+    app.defineEndpoint('people', { url: '/people', type: 'Person', list: true });
+    document.body.innerHTML = `
+      <a-list>
+        <template data-item><li><b data-bind="name"></b></li></template>
+        <template data-empty><li class="none">Nobody</li></template>
+      </a-list>`;
+    await flush(4);
+    const list = document.querySelector<List>('a-list')!;
+    list.bindList({ type: 'Person', endpoint: 'people' }, { fields: { name: { selector: 'b', format: v => String(v).toUpperCase() } } });
+    await flush(10);
+    expect(Array.from(list.querySelectorAll('li b')).map(b => b.textContent)).toEqual(['PERSON 1', 'PERSON 2']);
+  });
+
   it('renders a declarative list from child templates', async () => {
     const { app } = setup(url => ({ body: url.searchParams.get('team') === 'none' ? [] : people.slice(0, 2) }));
     app.defineEndpoint('people', { url: '/people', type: 'Person', list: true });
@@ -605,6 +669,33 @@ describe('<a-form>', () => {
     expect(success).toHaveBeenCalled();
     expect(app.store.getData('Account', '9')).toEqual({ id: 9, email: 'alice@example.com' });
     expect(form.values().email).toBe('alice@example.com');
+  });
+
+  it('reports an unknown endpoint as submit-error instead of rejecting', async () => {
+    formApp();
+    document.body.innerHTML = `<a-form data-endpoint="nope"><form><input name="email" value="a@b.c"><button>Go</button></form></a-form>`;
+    await flush(5);
+    const form = document.querySelector('a-form') as Form;
+    const failed = vi.fn();
+    form.on('submit-error', failed);
+    await expect(form.submit()).resolves.toBeUndefined();
+    expect(failed).toHaveBeenCalledWith({ error: expect.objectContaining({ message: expect.stringContaining('nope') }) }, expect.anything());
+    expect(document.querySelector('form')!.hasAttribute('aria-busy')).toBe(false);
+  });
+
+  it('fills the form from data-source once the object arrives, if it was not loaded yet', async () => {
+    const { app } = setup(url => (url.pathname === '/api/accounts/5' ? { body: { id: 5, email: 'late@example.com' } } : { body: {} }));
+    app.defineEndpoint('getAccount', { url: '/accounts/:id', type: 'Account' });
+    app.defineType({ name: 'Account', endpoint: 'getAccount' });
+    document.body.innerHTML = `<a-form data-source="Account:5"><form><input name="email"><button>Save</button></form></a-form>`;
+    await flush(10);
+    const input = document.querySelector<HTMLInputElement>('[name=email]')!;
+    expect(input.value).toBe('late@example.com');
+    // Later changes don't overwrite what the user is typing.
+    input.value = 'typing@example.com';
+    app.store.upsert('Account', '5', { id: 5, email: 'server@example.com' });
+    await flush(5);
+    expect(input.value).toBe('typing@example.com');
   });
 
   it('maps server-side validation errors onto fields', async () => {

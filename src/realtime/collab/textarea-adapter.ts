@@ -16,12 +16,18 @@
 import { TextOperation } from '../ot/text-operation';
 import type { CollabSelection } from '../types';
 
+/**
+ * Connects an editor to a `CollabSession`. `TextareaAdapter` implements it for
+ * textareas and inputs; implement it yourself for other editors.
+ */
 export interface EditorAdapter {
+  /** The editor's current text. */
   getValue(): string;
   /** Replace the content (initial sync). */
   setValue(value: string): void;
   /** Apply a remote operation. */
   applyOperation(op: TextOperation): void;
+  /** The local selection, as character offsets. */
   getSelection(): CollabSelection;
   /** Register the local-edit and selection-change callbacks. */
   attach(onEdit: (op: TextOperation) => void, onSelect: (selection: CollabSelection) => void): void;
@@ -29,6 +35,7 @@ export interface EditorAdapter {
   attachHistory?(undo: () => void, redo: () => void): void;
   /** Optional: apply an operation made locally (an undo or redo) and put the caret at `caret`. */
   applyLocal?(op: TextOperation, caret: number): void;
+  /** Remove every listener the adapter added. */
   destroy(): void;
 }
 
@@ -36,22 +43,27 @@ export interface EditorAdapter {
 export interface CollabApplyDetail {
   /** The operation applied, or null when the whole value was replaced. */
   op: TextOperation | null;
+  /** True for remote edits and the initial sync, false for a local undo or redo. */
   remote: boolean;
 }
 
+/** `EditorAdapter` for a `<textarea>` or text `<input>`. */
 export class TextareaAdapter implements EditorAdapter {
   private previous: string;
   private composing = false;
   private controller = new AbortController();
 
+  /** @param element The textarea or input to keep in sync. */
   constructor(readonly element: HTMLTextAreaElement | HTMLInputElement) {
     this.previous = element.value;
   }
 
+  /** The element's current value. */
   getValue(): string {
     return this.element.value;
   }
 
+  /** Replace the value without producing an edit. Fires `collab:apply` with `op: null`. */
   setValue(value: string): void {
     this.element.value = value;
     this.previous = value;
@@ -62,6 +74,10 @@ export class TextareaAdapter implements EditorAdapter {
     this.element.dispatchEvent(new CustomEvent<CollabApplyDetail>('collab:apply', { detail: { op, remote } }));
   }
 
+  /**
+   * Apply a remote operation, keeping the local selection (if focused) and
+   * the scroll position. Fires `collab:apply` with `remote: true`.
+   */
   applyOperation(op: TextOperation): void {
     const el = this.element;
     const focused = document.activeElement === el;
@@ -79,6 +95,7 @@ export class TextareaAdapter implements EditorAdapter {
     this.announce(op, true);
   }
 
+  /** Apply an undo or redo and put the caret at `caret`. Fires `collab:apply` with `remote: false`. */
   applyLocal(op: TextOperation, caret: number): void {
     const el = this.element;
     const next = op.apply(this.previous);
@@ -88,6 +105,10 @@ export class TextareaAdapter implements EditorAdapter {
     this.announce(op, false);
   }
 
+  /**
+   * Route Ctrl/Cmd+Z to `undo`, Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y to `redo`, and
+   * the browser's Edit menu commands (`historyUndo`, `historyRedo`) to both.
+   */
   attachHistory(undo: () => void, redo: () => void): void {
     const { signal } = this.controller;
     this.element.addEventListener('keydown', (e: Event) => {
@@ -109,12 +130,17 @@ export class TextareaAdapter implements EditorAdapter {
     }, { signal });
   }
 
+  /** The element's selection. For a backward selection, `head` is before `anchor`. */
   getSelection(): CollabSelection {
     const start = this.element.selectionStart ?? 0;
     const end = this.element.selectionEnd ?? 0;
     return this.element.selectionDirection === 'backward' ? { anchor: end, head: start } : { anchor: start, head: end };
   }
 
+  /**
+   * Listen for edits (`input`, after IME composition ends) and selection
+   * changes (`select`, `keyup`, `pointerup`, `focus`, `selectionchange`).
+   */
   attach(onEdit: (op: TextOperation) => void, onSelect: (selection: CollabSelection) => void): void {
     const { signal } = this.controller;
     const emitEdit = (): void => {
@@ -138,6 +164,7 @@ export class TextareaAdapter implements EditorAdapter {
     }, { signal });
   }
 
+  /** Remove every listener. */
   destroy(): void {
     this.controller.abort();
   }

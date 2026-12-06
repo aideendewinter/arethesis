@@ -33,18 +33,37 @@ import { defineComponent } from '../components/decorators';
 import { uniqueId } from '../utils/dom';
 import { FOCUSABLE, modal, type Modal } from './internal/modal';
 
+/** The events `<a-dialog>` fires, by name, with their `detail`. */
+export interface DialogEvents {
+  /** It opened. */
+  'dialog:open': Record<string, never>;
+  /** It closed, by any means, with the value `open()` resolves with. */
+  'dialog:close': { returnValue: string };
+}
+
+/** `<a-dialog>`: a native `<dialog>` with a heading, a close button and a promise for its result. */
 export class Dialog extends Component {
   #dialog: HTMLDialogElement | null = null;
   #modal: Modal | null = null;
   #heading: HTMLElement | null = null;
   #waiting: Array<(value: string) => void> = [];
+  #closeButton: HTMLButtonElement | null = null;
+  /** `modal` and `closedby` changed since the modal controller was made: remake it on the next open. */
+  #stale = false;
 
+  /** `heading`, `modal` and `closedby` can change while the dialog exists. */
   static get observedAttributes(): string[] {
-    return ['heading'];
+    return ['heading', 'modal', 'closedby'];
   }
 
+  /** Updates the heading, or applies a new `modal` or `closedby` (from the next time it opens). */
   attributeChangedCallback(name: string): void {
     if (name === 'heading' && this.#heading) this.#heading.textContent = this.getAttribute('heading') ?? '';
+    if ((name === 'modal' || name === 'closedby') && this.#dialog) {
+      this.#stale = true;
+      if (this.#closeButton) this.#closeButton.hidden = this.getAttribute('closedby') === 'none';
+      if (!this.isOpen) this.#remakeModal();
+    }
   }
 
   /** The inner `<dialog>`. */
@@ -53,6 +72,7 @@ export class Dialog extends Component {
     return this.#dialog!;
   }
 
+  /** Whether it's open. */
   get isOpen(): boolean {
     return this.#modal?.isOpen() ?? false;
   }
@@ -97,6 +117,16 @@ export class Dialog extends Component {
     this.append(dialog);
     this.#dialog = dialog;
     this.#heading = heading;
+    this.#closeButton = closeButton;
+    this.#remakeModal();
+  }
+
+  /** (Re)create the modal controller from the current `modal` and `closedby`. */
+  #remakeModal(): void {
+    const dialog = this.#dialog!;
+    const body = dialog.querySelector<HTMLElement>(':scope > .ar-dialog__body')!;
+    this.#modal?.destroy();
+    this.#stale = false;
     this.#modal = modal(dialog, {
       modal: this.getAttribute('modal') !== 'false',
       closedBy: (this.getAttribute('closedby') as 'any' | 'closerequest' | 'none' | null) ?? 'any',
@@ -104,7 +134,7 @@ export class Dialog extends Component {
       initialFocus: () => body.querySelector<HTMLElement>('[autofocus]') ?? body.querySelector<HTMLElement>(FOCUSABLE),
       onClose: value => {
         this.removeAttribute('open');
-        this.emit('dialog:close', { returnValue: value });
+        this.emit<DialogEvents['dialog:close']>('dialog:close', { returnValue: value });
         for (const resolve of this.#waiting.splice(0)) resolve(value);
       },
     });
@@ -115,6 +145,7 @@ export class Dialog extends Component {
     this.#build();
     const result = new Promise<string>(resolve => this.#waiting.push(resolve));
     if (!this.isOpen) {
+      if (this.#stale) this.#remakeModal();
       this.#modal!.open();
       this.setAttribute('open', '');
       this.emit('dialog:open', {});
@@ -128,11 +159,15 @@ export class Dialog extends Component {
   }
 }
 
+/** Options for `confirm()`. */
 export interface ConfirmOptions {
+  /** The question, shown as the dialog's heading. */
   title: string;
   /** Text (or nodes) under the title. */
   body?: string | Node;
+  /** The confirm button's text. @default 'OK' */
   confirmLabel?: string;
+  /** The cancel button's text. @default 'Cancel' */
   cancelLabel?: string;
   /** A destructive action: the confirm button is styled as dangerous, and Cancel gets focus. */
   danger?: boolean;

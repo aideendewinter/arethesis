@@ -32,9 +32,12 @@ import { defineComponent } from '../components/decorators';
 import { getRuntime } from '../components/runtime';
 import type { ListView, ListViewConfig } from '../data/types';
 import { uniqueId } from '../utils/dom';
+import { toError } from '../utils/errors';
 import { getPath } from '../utils/path';
+import type { DataRecord } from '../utils/values';
 
-export interface TreeConfig<T = Record<string, unknown>> {
+/** Options for `Tree.configure()`. `T` is the shape of a node's data. */
+export interface TreeConfig<T extends object = DataRecord> {
   /** The top-level nodes. */
   root: ListView | ListViewConfig;
   /** The list of a node's children, or null for a leaf. */
@@ -45,7 +48,7 @@ export interface TreeConfig<T = Record<string, unknown>> {
   label?: string | ((node: T) => string);
   /** Add details to a node's element (icons, badges). */
   render?: (element: HTMLElement, node: T) => void;
-  /** @default 'none' */
+  /** How many nodes can be selected. @default 'none' */
   selection?: 'none' | 'single' | 'multi';
   /** Keys of nodes to open at first (`id`s joined by `/` from the top, like `"3/14"`). */
   expanded?: string[];
@@ -63,8 +66,36 @@ interface Row {
   more?: ListView;
 }
 
-export class Tree extends FormAssociatedComponent<string[]> {
-  #config: TreeConfig | null = null;
+/** The events `<a-tree>` fires, by name, with their `detail`. `T` is the shape of a node's data. */
+export interface TreeEvents<T extends object = DataRecord> {
+  /** The selection changed from a click or key. */
+  'tree:select': { ids: string[] };
+  /** A node opened or closed. */
+  'tree:toggle': { key: string; id: string; expanded: boolean };
+  /** Enter or a double click on a node. `data` is `undefined` if the node's object isn't in the store. */
+  'tree:activate': { key: string; id: string; data: T | undefined };
+  /** A list failed to load. */
+  'tree:error': { error: Error };
+}
+
+/** The configuration with its callbacks taking any node, as the tree stores it. */
+function erase<N extends object>(config: TreeConfig<N>): TreeConfig<object> {
+  const { children, hasChildren, label, render } = config;
+  return {
+    ...config,
+    children: node => children(node as N),
+    hasChildren: hasChildren && (node => hasChildren(node as N)),
+    label: typeof label === 'function' ? node => label(node as N) : label,
+    render: render && ((element, node) => render(element, node as N)),
+  };
+}
+
+/**
+ * `<a-tree>`: a lazily loaded tree (the WAI-ARIA tree pattern). A form control
+ * whose value is the selected ids. `T` is the shape of a node's data.
+ */
+export class Tree<T extends object = DataRecord> extends FormAssociatedComponent<string[]> {
+  #config: TreeConfig<object> | null = null;
   #list: HTMLUListElement | null = null;
   #root: ListView | null = null;
   #views = new Map<string, ListView>();
@@ -77,9 +108,9 @@ export class Tree extends FormAssociatedComponent<string[]> {
   #typed = '';
   #typedAt = 0;
 
-  /** Set up the tree. */
-  configure<T>(config: TreeConfig<T>): void {
-    this.#config = config as unknown as TreeConfig;
+  /** Set up the tree. `N` is the shape of a node's data (the tree's `T` unless you name another). */
+  configure<N extends object = T>(config: TreeConfig<N>): void {
+    this.#config = erase(config);
     for (const off of this.#offs.splice(0)) off();
     this.#views.clear();
     this.#expanded = new Set(config.expanded ?? []);
@@ -112,6 +143,11 @@ export class Tree extends FormAssociatedComponent<string[]> {
 
   protected parse(state: string): string[] {
     return state ? [state] : [];
+  }
+
+  /** A multi-select value is saved as FormData: every selected id comes back. */
+  protected override parseFormData(state: FormData): string[] {
+    return state.getAll(this.name).filter((v): v is string => typeof v === 'string' && v !== '');
   }
 
   protected emptyValue(): string[] {
@@ -159,6 +195,7 @@ export class Tree extends FormAssociatedComponent<string[]> {
     for (const off of this.#offs.splice(0)) off();
   }
 
+  /** Re-subscribes to the lists when the element is moved or re-attached. */
   override connectedCallback(): Promise<void> {
     // Subscriptions dropped on disconnect come back when it's moved.
     if (this.#config && !this.#offs.length && this.#root) {
@@ -175,27 +212,27 @@ export class Tree extends FormAssociatedComponent<string[]> {
     const { listViews } = getRuntime();
     this.#offs.push(listViews.subscribe(view.id, () => this.#schedule()));
     if (view.status === 'idle' || view.status === 'stale') {
-      listViews.load(view).catch(error => this.emit('tree:error', { error }));
+      listViews.load(view).catch((error: unknown) => this.emit<TreeEvents<T>['tree:error']>('tree:error', { error: toError(error) }));
     }
   }
 
-  #data(row: { type: string; id: string }): Record<string, unknown> | undefined {
-    return getRuntime().store.getData<Record<string, unknown>>(row.type, row.id);
+  #data(row: { type: string; id: string }): object | undefined {
+    return getRuntime().store.getData<object>(row.type, row.id);
   }
 
-  #label(data: Record<string, unknown> | undefined, id: string): string {
+  #label(data: object | undefined, id: string): string {
     const label = this.#config?.label ?? 'name';
     if (!data) return id;
     return typeof label === 'function' ? label(data) : String(getPath(data, label) ?? id);
   }
 
-  #hasChildren(data: Record<string, unknown> | undefined): boolean {
+  #hasChildren(data: object | undefined): boolean {
     if (!data || !this.#config) return false;
     return this.#config.hasChildren ? this.#config.hasChildren(data) : this.#config.children(data) !== null;
   }
 
   /** The children of the node at `key`, created (and loaded) on first use. */
-  #childView(key: string, data?: Record<string, unknown>): ListView | null {
+  #childView(key: string, data?: object): ListView | null {
     const existing = this.#views.get(key);
     if (existing) return existing;
     const node = data ?? this.#findData(key);
@@ -207,12 +244,13 @@ export class Tree extends FormAssociatedComponent<string[]> {
     return view;
   }
 
-  #findData(key: string): Record<string, unknown> | undefined {
+  #findData(key: string): object | undefined {
     const row = this.#rows.find(r => r.key === key);
     if (row) return this.#data(row);
-    // Not rendered yet (an initially expanded key): the last id, of the root's type.
-    const id = key.split('/').pop()!;
-    return this.#root ? getRuntime().store.getData<Record<string, unknown>>(this.#root.type, id) : undefined;
+    // Not rendered yet (an initially expanded key). Only a top-level key is known to be of
+    // the root's type; deeper ones get their children view when their row is drawn.
+    if (key.includes('/')) return undefined;
+    return this.#root ? getRuntime().store.getData<object>(this.#root.type, key) : undefined;
   }
 
   // ── Rendering ────────────────────────────────────────────────────────────
@@ -234,7 +272,7 @@ export class Tree extends FormAssociatedComponent<string[]> {
         const key = parentKey ? `${parentKey}/${id}` : id;
         rows.push({ key, id, type: view.type, depth, parentKey, posinset: i + 1, setsize });
         if (this.#expanded.has(key)) {
-          const data = getRuntime().store.getData<Record<string, unknown>>(view.type, id);
+          const data = getRuntime().store.getData<object>(view.type, id);
           const children = this.#childView(key, data);
           if (children) walk(children, depth + 1, key);
         }
@@ -345,7 +383,12 @@ export class Tree extends FormAssociatedComponent<string[]> {
     return li ? this.#rows.find(r => r.key === li.dataset.key) : undefined;
   }
 
-  /** Open or close the node with this key. */
+  /**
+   * Open or close the node with this key. Fires `tree:toggle` if it changed.
+   * Does nothing for a node that isn't rendered or has no children.
+   * @param key - The node's key: ids from the top joined by `/`.
+   * @param expanded - Open (`true`) or close (`false`). Toggles when left out.
+   */
   toggle(key: string, expanded = !this.#expanded.has(key)): void {
     const row = this.#rows.find(r => r.key === key);
     if (!row || row.more || !this.#hasChildren(this.#data(row))) return;
@@ -358,7 +401,7 @@ export class Tree extends FormAssociatedComponent<string[]> {
       // Focus inside a closing branch moves to the branch.
       if (this.#focusKey?.startsWith(`${key}/`)) this.#focusKey = key;
     }
-    this.emit('tree:toggle', { key, id: row.id, expanded });
+    this.emit<TreeEvents<T>['tree:toggle']>('tree:toggle', { key, id: row.id, expanded });
     this.#render();
   }
 
@@ -377,12 +420,12 @@ export class Tree extends FormAssociatedComponent<string[]> {
     else if (toggle) next = this.value.includes(row.id) ? this.value.filter(id => id !== row.id) : [...this.value, row.id];
     else next = [row.id];
     this.commitValue(next);
-    this.emit('tree:select', { ids: next });
+    this.emit<TreeEvents<T>['tree:select']>('tree:select', { ids: next });
   }
 
   #activate(row: Row): void {
     this.#select(row, { toggle: false });
-    this.emit('tree:activate', { key: row.key, id: row.id, data: this.#data(row) });
+    this.emit<TreeEvents<T>['tree:activate']>('tree:activate', { key: row.key, id: row.id, data: this.#data(row) as T | undefined });
   }
 
   #onClick(e: MouseEvent): void {
@@ -440,7 +483,9 @@ export class Tree extends FormAssociatedComponent<string[]> {
       case '*':
         handled();
         for (const sibling of this.#rows.filter(r => r.parentKey === row.parentKey && !r.more)) {
-          if (this.#hasChildren(this.#data(sibling))) this.#expanded.add(sibling.key);
+          if (this.#expanded.has(sibling.key) || !this.#hasChildren(this.#data(sibling))) continue;
+          this.#expanded.add(sibling.key);
+          this.emit<TreeEvents<T>['tree:toggle']>('tree:toggle', { key: sibling.key, id: sibling.id, expanded: true });
         }
         this.#render();
         break;

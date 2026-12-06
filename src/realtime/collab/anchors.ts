@@ -12,8 +12,11 @@
 
 import type { TextOperation } from '../ot/text-operation';
 
+/** A range of character offsets. */
 export interface TextRange {
+  /** Start offset (inclusive). */
   from: number;
+  /** End offset (exclusive). */
   to: number;
 }
 

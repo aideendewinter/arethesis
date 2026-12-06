@@ -22,8 +22,11 @@ import type {
   HttpConfig,
   HttpMethod,
   Params,
+  RawBody,
+  RequestBody,
   RequestConfig,
   RequestContext,
+  ResponseData,
   ResolvedBatchOperation,
   RetryConfig,
 } from './types';
@@ -35,6 +38,10 @@ import type { AuthManager } from './auth-manager';
 import { extractData, extractPage, mapItem, type NestedWrite } from './mapping';
 import { computeBackoff, sleep } from '../utils/backoff';
 import { getPath } from '../utils/path';
+import type { DataValue, JsonValue } from '../utils/values';
+
+/** Anything `request()` can resolve to, depending on `responseType`. */
+type ResponseValue = ResponseData | Blob | Response;
 
 const DEFAULT_RETRY: Required<RetryConfig> = {
   maxAttempts: 3,
@@ -47,7 +54,7 @@ const DEFAULT_RETRY: Required<RetryConfig> = {
 
 const IDEMPOTENT = new Set<HttpMethod>(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']);
 
-function isRawBody(body: unknown): boolean {
+function isRawBody(body: RequestBody): body is RawBody {
   return typeof body === 'string' ||
     (typeof FormData !== 'undefined' && body instanceof FormData) ||
     (typeof Blob !== 'undefined' && body instanceof Blob) ||
@@ -55,10 +62,47 @@ function isRawBody(body: unknown): boolean {
     body instanceof ArrayBuffer || ArrayBuffer.isView(body);
 }
 
+/** A body that can travel inside a JSON batch request (not FormData, URLSearchParams or binary). */
+function isBatchableBody(body: RequestBody | undefined): body is DataValue {
+  return !((typeof FormData !== 'undefined' && body instanceof FormData) ||
+    (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) ||
+    body instanceof ArrayBuffer || ArrayBuffer.isView(body));
+}
+
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
 }
 
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
+/** Seconds from a `Retry-After` header: a number of seconds or an HTTP date. */
+function parseRetryAfter(header: string | null): number | undefined {
+  if (header === null || header.trim() === '') return undefined;
+  const seconds = Number(header);
+  if (!isNaN(seconds)) return Math.max(0, seconds);
+  const date = Date.parse(header);
+  return isNaN(date) ? undefined : Math.max(0, (date - Date.now()) / 1000);
+}
+
+/** Stable ids for header functions, so identical requests share one dedupe key. */
+const headerFnIds = new WeakMap<object, number>();
+let headerFnCounter = 0;
+function headerFnId(fn: object): number {
+  let id = headerFnIds.get(fn);
+  if (id === undefined) headerFnIds.set(fn, (id = ++headerFnCounter));
+  return id;
+}
+
+/** A page for a ListView: "has more" only when there is a cursor to load it with. */
+function viewPage(page: { nextCursor: string | null; hasMore: boolean; totalCount?: number }): PageInfo {
+  return { ...page, hasMore: page.hasMore && page.nextCursor !== null };
+}
+
+/**
+ * The HTTP client behind `app.http`. Usually configured through `app.init({ http })`.
+ */
 export class HttpClient {
   private config: HttpConfig = {};
   private errorListeners = new Set<(error: HttpError) => void>();
@@ -66,7 +110,7 @@ export class HttpClient {
   private auth: AuthManager | null = null;
   private store: ObjectStore | null = null;
   private listViews: ListViewRegistry | null = null;
-  private inflight = new Map<string, Promise<unknown>>();
+  private inflight = new Map<string, Promise<ResponseValue>>();
   private batchQueue: Array<{ op: ResolvedBatchOperation; endpoint?: EndpointConfig; resolve: (r: BatchResult) => void; reject: (e: unknown) => void }> = [];
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private batchCounter = 0;
@@ -80,6 +124,17 @@ export class HttpClient {
     return () => this.errorListeners.delete(listener);
   }
 
+  private notifyError(error: HttpError): void {
+    for (const listener of this.errorListeners) {
+      try {
+        listener(error);
+      } catch (e) {
+        console.error('HTTP error listener failed:', e);
+      }
+    }
+  }
+
+  /** @param config - Initial configuration; see `HttpConfig`. */
   constructor(config: HttpConfig = {}) {
     this.configure(config);
   }
@@ -96,6 +151,7 @@ export class HttpClient {
     if (deps.auth !== undefined) this.auth = deps.auth;
   }
 
+  /** The configured `baseUrl`, or `''`. */
   get baseUrl(): string {
     return this.config.baseUrl ?? '';
   }
@@ -105,6 +161,7 @@ export class HttpClient {
     this.config.headers = { ...this.config.headers, [name]: value };
   }
 
+  /** Remove a global header set with `setHeader()` or `http.headers`. */
   removeHeader(name: string): void {
     const headers = { ...this.config.headers };
     delete headers[name];
@@ -119,6 +176,7 @@ export class HttpClient {
     return config;
   }
 
+  /** The endpoint registered under `name`, if any. */
   getEndpoint(name: string): EndpointConfig | undefined {
     return this.endpoints.get(name);
   }
@@ -214,15 +272,20 @@ export class HttpClient {
    * Make a request with retries. Resolves with the parsed body (`undefined` for
    * empty responses) or rejects with an `HttpError`.
    */
-  async request<T = unknown>(config: RequestConfig): Promise<T> {
+  async request<T = ResponseData>(config: RequestConfig): Promise<T> {
     const method = config.method ?? 'GET';
     const url = this.buildUrl(config.url, config.params);
     const dedupe = method === 'GET' && config.dedupe !== false && !config.signal && config.body === undefined;
     if (dedupe) {
-      const existing = this.inflight.get(url);
+      // Requests only share a response if everything that shapes it matches.
+      const headers = Object.entries(config.headers ?? {})
+        .map(([name, value]) => [name.toLowerCase(), typeof value === 'function' ? `fn:${headerFnId(value)}` : value])
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const key = JSON.stringify([url, config.responseType ?? 'json', config.auth !== false, headers]);
+      const existing = this.inflight.get(key);
       if (existing) return existing as Promise<T>;
-      const promise = this.requestWithRetry<T>(url, method, config).finally(() => this.inflight.delete(url));
-      this.inflight.set(url, promise);
+      const promise = this.requestWithRetry<T>(url, method, config).finally(() => this.inflight.delete(key));
+      this.inflight.set(key, promise as Promise<ResponseValue>);
       return promise;
     }
     return this.requestWithRetry<T>(url, method, config);
@@ -310,22 +373,19 @@ export class HttpClient {
       if (replaced) response = replaced;
 
       if (!response.ok) {
-        const errBody = await this.readBody(response, 'json', url, method).catch(() => undefined);
-        const retryAfterHeader = response.headers.get('Retry-After');
-        const retryAfter = retryAfterHeader !== null && !isNaN(Number(retryAfterHeader)) ? Number(retryAfterHeader) : undefined;
+        const errBody = await this.readData(response, false, url, method).catch(() => undefined);
+        const retryAfter = parseRetryAfter(response.headers.get('Retry-After'));
         throw new HttpError(response.statusText || `HTTP ${response.status}`, response.status, { body: errBody, url, method, retryAfter });
       }
       return await this.readBody(response, config.responseType ?? 'json', url, method) as T;
-    } catch (err) {
+    } catch (caught) {
+      // A timeout can also fire while the body is being read.
+      const err = timedOut && !(caught instanceof HttpError)
+        ? new HttpError('Request timed out', 408, { url, method, kind: 'timeout' })
+        : caught;
       if (err instanceof HttpError) {
         this.config.interceptors?.error?.(err, ctx);
-        for (const listener of this.errorListeners) {
-          try {
-            listener(err);
-          } catch (e) {
-            console.error('HTTP error listener failed:', e);
-          }
-        }
+        this.notifyError(err);
       }
       throw err;
     } finally {
@@ -334,18 +394,23 @@ export class HttpClient {
     }
   }
 
-  private async readBody(response: Response, type: NonNullable<RequestConfig['responseType']>, url: string, method: string): Promise<unknown> {
+  private async readBody(response: Response, type: NonNullable<RequestConfig['responseType']>, url: string, method: string): Promise<ResponseValue> {
     if (type === 'response') return response;
     if (type === 'blob') return response.blob();
+    return this.readData(response, type === 'text', url, method);
+  }
+
+  /** Read the body as text, parsed as JSON when it looks like JSON (unless `asText`). */
+  private async readData(response: Response, asText: boolean, url: string, method: string): Promise<ResponseData> {
     if (response.status === 204 || response.status === 205 || method === 'HEAD') return undefined;
     const text = await response.text();
-    if (type === 'text') return text;
+    if (asText) return text;
     if (text.trim() === '') return undefined;
     const contentType = response.headers.get('Content-Type') ?? '';
     const looksJson = /json/i.test(contentType) || /^\s*[[{"]/.test(text);
     if (!looksJson) return text;
     try {
-      return JSON.parse(text);
+      return JSON.parse(text) as JsonValue;
     } catch {
       throw new HttpError('Invalid JSON in response', response.status, { url, method, kind: 'parse', body: text });
     }
@@ -361,7 +426,7 @@ export class HttpClient {
    * const { data } = await http.fetchEndpoint('getPerson', { id: 7 }, { cache: 'swr' });
    * ```
    */
-  async fetchEndpoint<T = unknown>(ref: string | EndpointConfig, params: Params = {}, options: FetchOptions = {}): Promise<FetchResult<T>> {
+  async fetchEndpoint<T = DataValue>(ref: string | EndpointConfig, params: Params = {}, options: FetchOptions = {}): Promise<FetchResult<T>> {
     const endpoint = this.requireEndpoint(ref);
     const method = endpoint.method ?? 'GET';
 
@@ -381,13 +446,14 @@ export class HttpClient {
       }
     }
 
-    const body = endpoint.batch && this.config.batch
-      ? await this.enqueueBatch(endpoint, params, options.body)
+    const requestBody = options.body;
+    const body = endpoint.batch && this.config.batch && isBatchableBody(requestBody)
+      ? await this.enqueueBatch(endpoint, params, requestBody, options.signal)
       : await this.request({
         url: endpoint.url,
         method,
         params,
-        body: options.body,
+        body: requestBody,
         headers: { ...endpoint.headers, ...options.headers },
         retry: endpoint.retry,
         auth: endpoint.auth,
@@ -399,7 +465,7 @@ export class HttpClient {
   }
 
   /** Map a response body for an endpoint and write it to the store. */
-  ingest<T>(endpoint: EndpointConfig, body: unknown, params: Params = {}, options: Pick<FetchOptions, 'viewId' | 'append'> = {}): FetchResult<T> {
+  ingest<T = DataValue>(endpoint: EndpointConfig, body: ResponseData, params: Params = {}, options: Pick<FetchOptions, 'viewId' | 'append'> = {}): FetchResult<T> {
     const data = extractData(body, endpoint.mapping);
     const nestedWrites: NestedWrite[] = [];
     const collect = (write: NestedWrite): string[] => {
@@ -429,8 +495,8 @@ export class HttpClient {
       const pageSize = typeof params[limitParam] === 'number' ? params[limitParam] as number : undefined;
       page = extractPage(body, endpoint.pagination, items.length, pageSize);
       if (options.viewId && this.listViews) {
-        if (options.append) this.listViews.appendPage(options.viewId, ids, page);
-        else this.listViews.populate(options.viewId, ids, page);
+        if (options.append) this.listViews.appendPage(options.viewId, ids, viewPage(page));
+        else this.listViews.populate(options.viewId, ids, viewPage(page));
       }
     }
 
@@ -438,7 +504,12 @@ export class HttpClient {
   }
 
   /** Page loader for ListViews (wired up by `Arethesis.init()`). */
-  async loadListView(view: ListView, options: { append: boolean; signal?: AbortSignal }): Promise<{ ids: string[]; page: PageInfo }> {
+  async loadListView(view: ListView, options: { append: boolean; signal?: AbortSignal }): Promise<{
+    /** Ids of the loaded objects. */
+    ids: string[];
+    /** Pagination state for the view. */
+    page: PageInfo;
+  }> {
     if (!view.endpoint) throw new Error(`ListView "${view.id}" has no endpoint.`);
     const endpoint = this.requireEndpoint(view.endpoint);
     const p = endpoint.pagination ?? {};
@@ -447,7 +518,7 @@ export class HttpClient {
     if (options.append && view.nextCursor) params[p.cursorParam ?? 'cursor'] = view.nextCursor;
     if (view.sort.length) params[p.sortParam ?? 'sort'] = view.sort.map(s => `${s.field}:${s.direction}`).join(',');
     const result = await this.fetchEndpoint(endpoint, params, { signal: options.signal });
-    return { ids: result.ids, page: result.page ?? { nextCursor: null, hasMore: false } };
+    return { ids: result.ids, page: result.page ? viewPage(result.page) : { nextCursor: null, hasMore: false } };
   }
 
   // ── Batching ─────────────────────────────────────────────────────────────
@@ -493,7 +564,7 @@ export class HttpClient {
     for (let i = 0; i < ops.length; i += cfg.maxOperations) {
       const chunk = ops.slice(i, i + cfg.maxOperations);
       const body = cfg.buildRequest ? cfg.buildRequest(chunk) : { operations: chunk };
-      const response = await this.request<unknown>({ url: cfg.url, method: 'POST', body, retry: { retryNonIdempotent: chunk.every(o => IDEMPOTENT.has(o.method)) } });
+      const response = await this.request<ResponseData>({ url: cfg.url, method: 'POST', body, retry: { retryNonIdempotent: chunk.every(o => IDEMPOTENT.has(o.method)) } });
       const parsed = cfg.parseResponse
         ? cfg.parseResponse(response)
         : Array.isArray(response) ? response as BatchResult[] : (getPath(response, 'results') as BatchResult[] | undefined) ?? [];
@@ -504,19 +575,37 @@ export class HttpClient {
     return results;
   }
 
-  private enqueueBatch(endpoint: EndpointConfig, params: Params, body: unknown): Promise<unknown> {
+  private enqueueBatch(endpoint: EndpointConfig, params: Params, body: DataValue, signal?: AbortSignal): Promise<ResponseData> {
     const cfg = this.requireBatch();
     const { op } = this.resolveOp({ url: endpoint.url, method: endpoint.method, params, body });
+    if (signal?.aborted) return Promise.reject(abortReason(signal));
     return new Promise((resolve, reject) => {
-      this.batchQueue.push({
+      const onAbort = (): void => {
+        // Drop the operation if it hasn't been sent yet.
+        const index = this.batchQueue.indexOf(entry);
+        if (index >= 0) this.batchQueue.splice(index, 1);
+        reject(abortReason(signal!));
+      };
+      const entry: (typeof this.batchQueue)[number] = {
         op,
         endpoint,
         resolve: result => {
-          if (result.status >= 200 && result.status < 300) resolve(result.body);
-          else reject(new HttpError(`Batched request failed (${result.status})`, result.status, { body: result.body, url: op.url, method: op.method }));
+          signal?.removeEventListener('abort', onAbort);
+          if (result.status >= 200 && result.status < 300) {
+            resolve(result.body);
+            return;
+          }
+          const error = new HttpError(`Batched request failed (${result.status})`, result.status, { body: result.body, url: op.url, method: op.method });
+          this.notifyError(error);
+          reject(error);
         },
-        reject,
-      });
+        reject: err => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.batchQueue.push(entry);
       if (!this.batchTimer) {
         this.batchTimer = setTimeout(() => {
           this.batchTimer = null;

@@ -17,7 +17,8 @@ mountShell({
   footnote: 'The posts paraphrase positions their authors are known for; none are quotations.',
 });
 
-interface Post {
+// A type alias (not an interface), so it is assignable to the store's DataRecord.
+type Post = {
   id: string;
   parent: string | null;
   root: string;
@@ -27,7 +28,7 @@ interface Post {
   createdAt: string;
   /** This browser's vote (not sent by the server). */
   myVote?: number;
-}
+};
 
 const backend = connectMockBackend();
 const { app } = await startApp('agora', {

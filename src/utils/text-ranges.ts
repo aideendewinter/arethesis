@@ -98,6 +98,7 @@ export function textOffset(root: Node, node: Node, offset: number): number | und
   return index.text.length;
 }
 
+/** Options for {@link wordRanges}. */
 export interface WordRangeOptions {
   /** For word boundaries (`Intl.Segmenter`). @default the document's language */
   locale?: string;
@@ -128,8 +129,9 @@ export function wordRanges(root: Node, options: WordRangeOptions = {}): Range[] 
   return ranges;
 }
 
+/** Options for {@link findRanges}. */
 export interface FindOptions {
-  /** @default false */
+  /** Match case exactly. @default false */
   caseSensitive?: boolean;
   /** Only matches that aren't part of a longer word. @default false */
   wholeWord?: boolean;
@@ -160,7 +162,12 @@ type CaretDocument = Document & {
 };
 
 /** The DOM position under a viewport point (where a click would put the caret), or null. */
-export function caretAt(x: number, y: number, doc: Document = document): { node: Node; offset: number } | null {
+export function caretAt(x: number, y: number, doc: Document = document): {
+  /** The node the caret would be in. */
+  node: Node;
+  /** The offset in that node (characters for text, children for elements). */
+  offset: number;
+} | null {
   const d = doc as CaretDocument;
   if (typeof d.caretPositionFromPoint === 'function') {
     const pos = d.caretPositionFromPoint(x, y);

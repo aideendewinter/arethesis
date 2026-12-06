@@ -22,7 +22,7 @@
  * ```
  *
  * Events: `submit-success` (detail `{ data, result }`), `submit-error` (detail `{ error }`).
- * Without `data-endpoint`, it emits `submit-valid` (cancelable) with the values instead.
+ * Without `data-endpoint`, it emits `submit-valid` (detail `{ data }`) with the values instead.
  *
  * @module kit/form
  */
@@ -32,16 +32,50 @@ import { defineComponent } from '../components/decorators';
 import { getRuntime } from '../components/runtime';
 import type { BindConfig, FieldBindConfig, FieldValidationConfig, ValidationRule } from '../binding/types';
 import type { BindingHandle } from '../binding/data-binder';
+import type { StoredObject } from '../data/types';
+import type { ResponseData } from '../http/types';
+import type { DataRecord, JsonObject, JsonValue } from '../utils/values';
 import { HttpError } from '../http/http-error';
 import { isFormAssociated } from '../binding/data-binder';
+
+/** Detail of the `submit-success` event. */
+export interface FormSubmitSuccessDetail {
+  /** The values that were sent. */
+  data: DataRecord;
+  /** The response, as stored, or `undefined` for an empty response. */
+  result: DataRecord | undefined;
+}
+
+/** Detail of the `submit-error` event. */
+export interface FormSubmitErrorDetail {
+  /** Why it failed: an `HttpError` from the server, or an `Error` such as an unknown endpoint. */
+  error: Error;
+}
+
+/** Detail of the `submit-valid` event. */
+export interface FormSubmitValidDetail {
+  /** The valid values. */
+  data: DataRecord;
+}
+
+const isJsonObject = (value: ResponseData | JsonValue): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Form-associated custom elements (such as `<a-combobox>`) count as controls too. */
 type Control = (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | (HTMLElement & { name: string; value: string; required: boolean; type?: string; labels?: NodeListOf<HTMLLabelElement> }));
 
+/**
+ * `<a-form>`: wraps a `<form>` to add validation, an error summary,
+ * submission to an endpoint and server-side error mapping.
+ *
+ * Events: `submit-success` (`{ data, result }`), `submit-error`
+ * (`{ error }`) and `submit-valid` (`{ data }`, without `data-endpoint`).
+ */
 export class Form extends Component {
   #handle: BindingHandle | null = null;
   #form: HTMLFormElement | null = null;
   #submitting = false;
+  /** Whether the form holds the `data-source` object's values (false while it's still being fetched). */
+  #filled = true;
 
   protected override onConnected(): void {
     this.#form = this.querySelector('form');
@@ -58,7 +92,7 @@ export class Form extends Component {
   }
 
   /** Values of every named field. */
-  values(): Record<string, unknown> {
+  values(): DataRecord {
     return this.#handle?.values() ?? {};
   }
 
@@ -119,10 +153,23 @@ export class Form extends Component {
       validateOn: ['blur', 'change'],
     };
     const source = this.getAttribute('data-source');
+    const stored = source?.includes(':') ? getRuntime().store.getData(source.slice(0, source.indexOf(':')), source.slice(source.indexOf(':') + 1)) : undefined;
+    this.#filled = !source?.includes(':') || stored !== undefined;
     const initial = source?.includes(':')
-      ? getRuntime().store.getData(source.slice(0, source.indexOf(':')), source.slice(source.indexOf(':') + 1)) ?? {}
+      ? stored ?? {}
       : Object.fromEntries(this.#controls().map(c => [c.name, c instanceof HTMLInputElement && c.type === 'checkbox' ? c.checked : c.value]));
     this.#handle = getRuntime().binder.bind(this.#form!, initial, config);
+  }
+
+  /**
+   * The `data-source` object arrived (the base Component fetches it when it
+   * isn't in the store). Fill the form once; later changes don't overwrite
+   * what the user is typing.
+   */
+  protected override onBind(obj: StoredObject): void {
+    if (this.#filled || !this.#handle) return;
+    this.#filled = true;
+    this.#handle.update(obj.data);
   }
 
   /** Validate and submit. */
@@ -141,7 +188,7 @@ export class Form extends Component {
       const data = this.#handle.values();
       const endpoint = this.getAttribute('data-endpoint');
       if (!endpoint) {
-        this.emit('submit-valid', { data });
+        this.emit<FormSubmitValidDetail>('submit-valid', { data });
         return;
       }
       await this.#send(endpoint, data);
@@ -152,39 +199,41 @@ export class Form extends Component {
     }
   }
 
-  async #send(endpointName: string, data: Record<string, unknown>): Promise<void> {
+  async #send(endpointName: string, data: DataRecord): Promise<void> {
     const app = getRuntime();
-    const endpoint = app.http.getEndpoint(endpointName);
-    if (!endpoint) throw new Error(`<a-form>: unknown endpoint "${endpointName}"`);
     const source = this.getAttribute('data-source');
     const id = source?.slice(source.indexOf(':') + 1);
     try {
-      const response = await app.http.request<unknown>({
+      const endpoint = app.http.getEndpoint(endpointName);
+      if (!endpoint) throw new Error(`<a-form>: unknown endpoint "${endpointName}"`);
+      const response = await app.http.request<ResponseData>({
         url: endpoint.url,
         method: endpoint.method ?? (id ? 'PATCH' : 'POST'),
         params: id ? { id } : {},
         body: data,
         retry: endpoint.retry,
       });
-      const result = response === undefined ? undefined : app.http.ingest({ ...endpoint, type: endpoint.type ?? this.getAttribute('data-type') ?? undefined, list: false }, response).data;
-      this.emit('submit-success', { data, result });
+      const result = response === undefined ? undefined : app.http.ingest<DataRecord>({ ...endpoint, type: endpoint.type ?? this.getAttribute('data-type') ?? undefined, list: false }, response).data;
+      this.emit<FormSubmitSuccessDetail>('submit-success', { data, result });
       if (this.hasAttribute('data-reset')) {
         this.#form!.reset();
         this.#bindForm();
       }
     } catch (error) {
       if (error instanceof HttpError && (error.status === 422 || error.status === 400)) this.#showServerErrors(error.body);
-      this.emit('submit-error', { error });
+      this.emit<FormSubmitErrorDetail>('submit-error', { error: error instanceof Error ? error : new Error(String(error)) });
     }
   }
 
-  #showServerErrors(body: unknown): void {
-    const errors = (body as { errors?: Record<string, string | string[]> } | undefined)?.errors;
-    if (!errors || typeof errors !== 'object') return;
+  /** Show `{ errors: { field: message | messages } }` from a 400 or 422 response on the inputs. */
+  #showServerErrors(body: ResponseData): void {
+    const errors = isJsonObject(body) ? body.errors : undefined;
+    if (errors === undefined || !isJsonObject(errors)) return;
     const { binder } = getRuntime();
     for (const [field, message] of Object.entries(errors)) {
+      const text = Array.isArray(message) ? message.join(' ') : typeof message === 'string' ? message : null;
       const control = this.#form!.querySelector(`[name="${field}"]`);
-      if (control) binder.showFieldError(control, { field, rule: 'server', message: Array.isArray(message) ? message.join(' ') : message });
+      if (control && text !== null) binder.showFieldError(control, { field, rule: 'server', message: text });
     }
     (this.#form!.querySelector('[aria-invalid="true"]') as HTMLElement | null)?.focus();
   }

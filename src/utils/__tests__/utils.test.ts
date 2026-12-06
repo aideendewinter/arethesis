@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { deepEqual, deepMerge, getPath, safeAssign, setPath, stableStringify, isPlainObject } from '../path';
 import { formatDatePattern, parseDate, toDateInputValue, toDateTimeInputValue } from '../dates';
 import { sanitizeUrl } from '../url';
@@ -6,6 +6,7 @@ import { sanitizeHtml, htmlToText } from '../sanitize';
 import { computeBackoff, sleep } from '../backoff';
 import { Emitter } from '../emitter';
 import { camelCase, cssEscape, parseHtml, uniqueId } from '../dom';
+import { fuzzyMatch, highlightMatch } from '../fuzzy';
 
 describe('path helpers', () => {
   it('reads nested paths', () => {
@@ -186,5 +187,56 @@ describe('dom helpers', () => {
     const frag = parseHtml('<b>x</b><script>window.__ran = true</script>');
     expect(frag.querySelector('b')?.textContent).toBe('x');
     expect((window as unknown as Record<string, unknown>).__ran).toBeUndefined();
+  });
+});
+
+describe('regressions', () => {
+  it('sanitizeUrl judges data: images by their declared type, not their payload', () => {
+    // "svg" can turn up in base64 data; a PNG is still a PNG.
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgsvgAAAAE';
+    expect(sanitizeUrl(png, 'image')).toBe(png);
+    expect(sanitizeUrl('data:image/svg+xml;base64,PHN2Zz4=', 'image')).toBe('');
+    expect(sanitizeUrl('data:image/SVG+XML;utf8,<svg onload=alert(1)>', 'image')).toBe('');
+    expect(sanitizeUrl('data:image/svg+xml,<svg onload=alert(1)>', 'image')).toBe('');
+    expect(sanitizeUrl('data:image/png+svg;base64,AAA', 'image')).toBe('');
+    expect(sanitizeUrl('data:text/html;base64,AAA', 'image')).toBe('');
+  });
+
+  it('Emitter.off removes a once listener by the original function', () => {
+    const e = new Emitter<{ x: number }>();
+    const listener = vi.fn();
+    e.once('x', listener);
+    e.off('x', listener);
+    e.emit('x', 1);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('deepEqual only treats JSON-like values as structurally equal', () => {
+    expect(deepEqual(new Map([[1, 1]]), new Map([[2, 2]]))).toBe(false);
+    expect(deepEqual(new Date(1), {})).toBe(false);
+    expect(deepEqual({}, new Date(1))).toBe(false);
+    expect(deepEqual({ x: undefined }, { y: undefined })).toBe(false);
+    const file = new Blob(['a']);
+    expect(deepEqual(file, file)).toBe(true);
+    expect(deepEqual(file, new Blob(['b']))).toBe(false);
+    expect(deepEqual(Object.assign(Object.create(null), { a: 1 }), { a: 1 })).toBe(true);
+  });
+
+  it('deepMerge with an undefined source keeps the target', () => {
+    const target = { a: { b: 1 } };
+    expect(deepMerge(target, undefined)).toBe(target);
+    expect(deepMerge({ a: 1 }, null)).toBeNull();
+  });
+
+  it('fuzzyMatch indices point into the original text, even when folding changes its length', () => {
+    const decomposed = 'Café noir'; // é as e + combining accent
+    const m = fuzzyMatch('noir', decomposed)!;
+    expect(m.indices.map(i => decomposed[i]).join('')).toBe('noir');
+    const scattered = fuzzyMatch('cn', decomposed)!;
+    expect(scattered.indices.map(i => decomposed[i])).toEqual(['C', 'n']);
+    const nodes = highlightMatch(decomposed, fuzzyMatch('cafe', decomposed)!.indices);
+    expect((nodes[0] as Element).tagName).toBe('MARK');
+    expect(nodes[0].textContent).toBe('Café'); // the accent stays in the mark
+    expect(fuzzyMatch('kan', 'Kanban board')!.indices).toEqual([0, 1, 2]);
   });
 });

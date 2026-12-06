@@ -37,25 +37,44 @@ import { fuzzyFilter, highlightMatch } from '../utils/fuzzy';
 import { getPath } from '../utils/path';
 import type { Params } from '../http/types';
 import { uniqueId } from '../utils/dom';
+import { toError } from '../utils/errors';
+import type { DataRecord } from '../utils/values';
 
-export interface ComboboxOption {
+/** One option in the list. `T` is the shape of the objects a search source returns. */
+export interface ComboboxOption<T extends object = DataRecord> {
+  /** The value submitted with the form. */
   value: string;
+  /** The text shown and matched. @default the `value` */
   label?: string;
   /** Extra text that matches (shown nowhere). */
   keywords?: string;
+  /** Shown, but can't be picked, and skipped by the arrow keys. */
   disabled?: boolean;
   /** The object it came from, for a search source. */
-  data?: unknown;
+  data?: T;
 }
 
-export type ComboboxSource =
-  | Array<string | ComboboxOption>
-  | ((query: string, signal: AbortSignal) => Promise<Array<string | ComboboxOption | Record<string, unknown>>>)
-  | { endpoint: string; param?: string; params?: Params };
+/**
+ * Where options come from: a fixed list (filtered locally with fuzzy
+ * matching), a search function (called with the query and an `AbortSignal`
+ * that aborts when a newer search starts), or a configured endpoint.
+ */
+export type ComboboxSource<T extends object = DataRecord> =
+  | Array<string | ComboboxOption<T>>
+  | ((query: string, signal: AbortSignal) => Promise<Array<string | ComboboxOption<T> | T>>)
+  | {
+      /** The endpoint to call; its response data should be an array. */
+      endpoint: string;
+      /** The parameter that carries the query. @default 'q' */
+      param?: string;
+      /** Other parameters sent with every search. */
+      params?: Params;
+    };
 
-export interface ComboboxConfig {
+/** Options for `Combobox.configure()`. `T` is the shape of the objects a search source returns. */
+export interface ComboboxConfig<T extends object = DataRecord> {
   /** Options, a search function, or an endpoint to search. @default the `<option>` children */
-  source?: ComboboxSource;
+  source?: ComboboxSource<T>;
   /** For objects from a search: the field holding the value. @default 'id' */
   valueField?: string;
   /** For objects from a search: the field shown. @default 'name', then 'label', 'title' */
@@ -72,13 +91,26 @@ export interface ComboboxConfig {
   emptyText?: string;
 }
 
-export class Combobox extends FormAssociatedComponent<string> {
-  #config: ComboboxConfig = {};
+/** The events `<a-combobox>` fires, by name, with their `detail`. */
+export interface ComboboxEvents<T extends object = DataRecord> {
+  /** An option was picked. `data` is the object a search returned it from. */
+  'combobox:select': { value: string; label: string; data: T | undefined };
+  /** A search failed. */
+  'combobox:error': { error: Error };
+}
+
+/**
+ * `<a-combobox>`: a text field with a list of suggestions. A form control
+ * whose value is the picked option's `value`. `T` is the shape of the objects
+ * a search source returns.
+ */
+export class Combobox<T extends object = DataRecord> extends FormAssociatedComponent<string> {
+  #config: ComboboxConfig<T> = {};
   #input: HTMLInputElement | null = null;
   #list: HTMLUListElement | null = null;
   #popup: Popup | null = null;
-  #options: ComboboxOption[] = [];
-  #shown: Array<{ option: ComboboxOption; indices?: number[] }> = [];
+  #options: Array<ComboboxOption<T>> = [];
+  #shown: Array<{ option: ComboboxOption<T>; indices?: number[] }> = [];
   #active = -1;
   #label = '';
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -86,14 +118,14 @@ export class Combobox extends FormAssociatedComponent<string> {
   #escapes = 0;
 
   /** Set the source and options. Can be called before or after it's connected. */
-  configure(config: ComboboxConfig): void {
+  configure(config: ComboboxConfig<T>): void {
     this.#config = { ...this.#config, ...config };
-    if (Array.isArray(config.source)) this.#options = config.source.map(normalize);
+    if (Array.isArray(config.source)) this.#options = config.source.map(option => normalize(option));
     if (this.#input) this.#syncLabel();
   }
 
   /** The options currently in the list. */
-  get options(): ComboboxOption[] {
+  get options(): Array<ComboboxOption<T>> {
     return this.#shown.map(s => s.option);
   }
 
@@ -102,6 +134,7 @@ export class Combobox extends FormAssociatedComponent<string> {
     return this.#label;
   }
 
+  /** Whether the list is showing. */
   get open(): boolean {
     return this.#popup?.isOpen() ?? false;
   }
@@ -143,10 +176,12 @@ export class Combobox extends FormAssociatedComponent<string> {
     if (disabled) this.#close();
   }
 
+  /** `disabled` and `placeholder` are passed on to the inner input. */
   static get observedAttributes(): string[] {
     return ['disabled', 'placeholder'];
   }
 
+  /** Passes `disabled` and `placeholder` on to the inner input. */
   attributeChangedCallback(name: string): void {
     if (!this.#input) return;
     if (name === 'disabled') this.onDisabledChange(this.disabled);
@@ -218,7 +253,7 @@ export class Combobox extends FormAssociatedComponent<string> {
     this.onValueChange(this.value);
   }
 
-  #find(value: string): ComboboxOption | undefined {
+  #find(value: string): ComboboxOption<T> | undefined {
     return this.#options.find(o => o.value === value) ?? this.#shown.find(s => s.option.value === value)?.option;
   }
 
@@ -246,7 +281,7 @@ export class Combobox extends FormAssociatedComponent<string> {
     this.#timer = setTimeout(() => void this.#remote(text), delay);
   }
 
-  #filter(text: string): Array<{ option: ComboboxOption; indices?: number[] }> {
+  #filter(text: string): Array<{ option: ComboboxOption<T>; indices?: number[] }> {
     const limit = this.#config.limit ?? 50;
     if (!text.trim()) return this.#options.slice(0, limit).map(option => ({ option }));
     return fuzzyFilter(text, this.#options, o => [labelOf(o), o.keywords ?? ''])
@@ -261,12 +296,12 @@ export class Combobox extends FormAssociatedComponent<string> {
     this.#input?.setAttribute('aria-busy', 'true');
     try {
       const source = this.#config.source!;
-      let items: unknown[];
+      let items: Array<string | ComboboxOption<T> | T>;
       if (typeof source === 'function') {
         items = await source(text, controller.signal);
       } else {
         const s = source as { endpoint: string; param?: string; params?: Params };
-        const result = await getRuntime().http.fetchEndpoint<unknown>(s.endpoint, { ...s.params, [s.param ?? 'q']: text }, { signal: controller.signal });
+        const result = await getRuntime().http.fetchEndpoint<Array<string | ComboboxOption<T> | T>>(s.endpoint, { ...s.params, [s.param ?? 'q']: text }, { signal: controller.signal });
         items = Array.isArray(result.data) ? result.data : [];
       }
       // A newer search started meanwhile: drop these results.
@@ -276,26 +311,25 @@ export class Combobox extends FormAssociatedComponent<string> {
       this.#show(this.#options.slice(0, limit).map(option => ({ option, indices: fuzzyFilter(text, [option], labelOf)[0]?.match.indices })));
     } catch (error) {
       if (controller.signal.aborted) return;
-      this.emit('combobox:error', { error });
+      this.emit<ComboboxEvents<T>['combobox:error']>('combobox:error', { error: toError(error) });
       this.#show([]);
     } finally {
       if (this.#search === controller) this.#input?.removeAttribute('aria-busy');
     }
   }
 
-  #toOption(item: unknown): ComboboxOption {
+  #toOption(item: string | ComboboxOption<T> | T): ComboboxOption<T> {
     if (typeof item === 'string') return { value: item };
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.value === 'string' && !this.#config.valueField) return normalize(obj as unknown as ComboboxOption);
-    const value = getPath(obj, this.#config.valueField ?? 'id');
+    if (!this.#config.valueField && isOption(item)) return item;
+    const value = getPath(item, this.#config.valueField ?? 'id');
     const labelField = this.#config.labelField;
-    const label = labelField ? getPath(obj, labelField) : obj.name ?? obj.label ?? obj.title;
-    return { value: String(value ?? ''), label: label === undefined ? undefined : String(label), data: item };
+    const label = labelField ? getPath(item, labelField) : getPath(item, 'name') ?? getPath(item, 'label') ?? getPath(item, 'title');
+    return { value: String(value ?? ''), label: label === undefined ? undefined : String(label), data: item as T };
   }
 
   // ── The list ─────────────────────────────────────────────────────────────
 
-  #show(results: Array<{ option: ComboboxOption; indices?: number[] }>): void {
+  #show(results: Array<{ option: ComboboxOption<T>; indices?: number[] }>): void {
     const list = this.#list!;
     this.#shown = results;
     list.replaceChildren();
@@ -365,7 +399,7 @@ export class Combobox extends FormAssociatedComponent<string> {
     this.#input!.value = labelOf(option);
     if (option.value !== this.value) this.commitValue(option.value);
     else this.onValueChange(option.value);
-    this.emit('combobox:select', { value: option.value, label: labelOf(option), data: option.data });
+    this.emit<ComboboxEvents<T>['combobox:select']>('combobox:select', { value: option.value, label: labelOf(option), data: option.data });
   }
 
   #onKey(e: KeyboardEvent): void {
@@ -433,11 +467,16 @@ export class Combobox extends FormAssociatedComponent<string> {
   }
 }
 
-function normalize(option: string | ComboboxOption): ComboboxOption {
+function normalize<T extends object>(option: string | ComboboxOption<T>): ComboboxOption<T> {
   return typeof option === 'string' ? { value: option } : option;
 }
 
-function labelOf(option: ComboboxOption): string {
+/** An object that is already an option: it has a string `value`. */
+function isOption<T extends object>(item: ComboboxOption<T> | T): item is ComboboxOption<T> {
+  return 'value' in item && typeof item.value === 'string';
+}
+
+function labelOf<T extends object>(option: ComboboxOption<T>): string {
   return option.label ?? option.value;
 }
 

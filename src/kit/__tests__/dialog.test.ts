@@ -70,6 +70,29 @@ describe('<a-dialog>', () => {
     expect((strict.dialog.querySelector('.ar-dialog__close') as HTMLElement).hidden).toBe(true);
   });
 
+  it('follows changes to closedby and modal made after it was built', async () => {
+    const { el, dialog } = await mount();
+    el.setAttribute('closedby', 'none');
+    const close = dialog.querySelector('.ar-dialog__close') as HTMLElement;
+    expect(close.hidden).toBe(true);
+    void el.open();
+    expect(dialog.getAttribute('closedby')).toBe('none');
+    const cancel = new Event('cancel', { cancelable: true });
+    dialog.dispatchEvent(cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    dialog.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(el.isOpen).toBe(true);
+    el.close();
+    el.setAttribute('closedby', 'any');
+    expect(close.hidden).toBe(false);
+    el.setAttribute('modal', 'false');
+    const show = vi.spyOn(dialog, 'show');
+    void el.open();
+    expect(show).toHaveBeenCalled();
+    el.close();
+  });
+
   it('works where <dialog> has no showModal or close', async () => {
     const { el, dialog, opener } = await mount('modal="false"', '<input autofocus>');
     Object.defineProperty(dialog, 'show', { value: undefined });

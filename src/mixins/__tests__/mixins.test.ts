@@ -831,10 +831,10 @@ describe('tooltip', () => {
     expect(btn.hasAttribute('title')).toBe(false);
     const tipId = btn.getAttribute('aria-describedby')!;
     btn.dispatchEvent(new PointerEvent('pointerenter'));
-    vi.advanceTimersByTime(99);
-    expect(document.getElementById(tipId)).toBeNull();
-    vi.advanceTimersByTime(1);
     const tip = document.getElementById(tipId)!;
+    vi.advanceTimersByTime(99);
+    expect(tip.hidden).toBe(true);
+    vi.advanceTimersByTime(1);
     expect(tip.getAttribute('role')).toBe('tooltip');
     expect(tip.textContent).toBe('Save changes');
     expect(tip.hidden).toBe(false);
@@ -858,7 +858,7 @@ describe('tooltip', () => {
     const el = html('<span aria-describedby="x" data-tooltip=""></span>');
     const m = tooltipMixin(el);
     (m.show as () => void)();
-    expect(document.querySelector('.tooltip')).toBeNull();
+    expect(document.querySelector<HTMLElement>('.tooltip')!.hidden).toBe(true);
     m.destroy();
     expect(el.getAttribute('aria-describedby')).toBe('x');
   });
@@ -1045,5 +1045,139 @@ describe('listbox keys', () => {
     (m.close as () => void)();
     (m.close as () => void)();
     m.destroy();
+  });
+});
+
+describe('regressions', () => {
+  beforeEach(() => MockIntersectionObserver.install());
+  const order = (el: Element) => Array.from(el.children).map(c => c.getAttribute('data-id'));
+
+  it("infinite-scroll doesn't fire load events when there's nothing to load (regression: endless loop)", async () => {
+    const loads = vi.fn();
+    const bare = html('<div></div>');
+    bare.addEventListener('infinite-scroll:load', loads);
+    infiniteScrollMixin(bare, { root: 'viewport' });
+    const missing = html('<div></div>');
+    missing.addEventListener('infinite-scroll:load', loads);
+    infiniteScrollMixin(missing, { view: 'no-such-view', root: 'viewport' });
+    for (const o of MockIntersectionObserver.instances) o.trigger();
+    await flush();
+    for (const o of MockIntersectionObserver.instances.filter(o => !o.disconnected)) o.trigger();
+    await flush();
+    expect(loads).not.toHaveBeenCalled();
+  });
+
+  it('resizable: arrow keys on n and w handles move the edge the way the pointer does', () => {
+    const el = html('<div></div>');
+    let size = { width: 100, height: 50 };
+    vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, size.width, size.height));
+    resizableMixin(el, { handles: ['w', 'n', 'nw'] });
+    const west = el.querySelector<HTMLElement>('.resize-handle--w')!;
+    key(west, 'ArrowLeft'); // the left edge moves left: wider
+    expect(el.style.width).toBe('110px');
+    size = { width: 110, height: 50 };
+    key(west, 'ArrowRight');
+    expect(el.style.width).toBe('100px');
+    const north = el.querySelector<HTMLElement>('.resize-handle--n')!;
+    key(north, 'ArrowUp'); // the top edge moves up: taller
+    expect(el.style.height).toBe('60px');
+    size = { width: 100, height: 60 };
+    const corner = el.querySelector<HTMLElement>('.resize-handle--nw')!;
+    key(corner, 'ArrowLeft');
+    size = { width: 110, height: 60 };
+    key(corner, 'ArrowUp');
+    expect(el.style.width).toBe('110px');
+    expect(el.style.height).toBe('70px');
+  });
+
+  it('resizable: handles report aria-valuemax when there is a maximum', () => {
+    const el = html('<div></div>');
+    resizableMixin(el, { handles: ['e', 's'], maxWidth: 400 });
+    expect(el.querySelector('.resize-handle--e')!.getAttribute('aria-valuemax')).toBe('400');
+    expect(el.querySelector('.resize-handle--s')!.hasAttribute('aria-valuemax')).toBe(false);
+  });
+
+  it('listbox: explains a missing options list, and destroy() restores the element', async () => {
+    const { listboxMixin } = await import('../listbox');
+    expect(() => listboxMixin(html('<div></div>'), {} as never)).toThrow(/options/);
+    const el = html('<div><b>Pick</b> one</div>');
+    const m = listboxMixin(el, { options: ['a', 'b'] });
+    expect(el.tabIndex).toBe(0);
+    m.destroy();
+    expect(el.innerHTML).toBe('<b>Pick</b> one');
+    expect(el.hasAttribute('tabindex')).toBe(false);
+    const own = html('<div tabindex="-1">x</div>');
+    listboxMixin(own, { options: ['a'] }).destroy();
+    expect(own.getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('sortable: in a horizontal group, Up and Down move a held item to the previous or next container', () => {
+    const top = html('<div aria-label="Top"><span data-id="a">A</span><span data-id="b">B</span></div>');
+    const bottom = html('<div aria-label="Bottom"><span data-id="x">X</span></div>');
+    sortableMixin(top, { group: 'rows', direction: 'horizontal', animation: 0 });
+    sortableMixin(bottom, { group: 'rows', direction: 'horizontal', animation: 0 });
+    const b = top.querySelector<HTMLElement>('[data-id=b]')!;
+    key(b, ' ');
+    key(b, 'ArrowLeft'); // along the row
+    expect(order(top)).toEqual(['b', 'a']);
+    key(b, 'ArrowDown'); // to the next row
+    expect(order(bottom)).toEqual(['b', 'x']);
+    key(b, 'ArrowUp');
+    expect(order(top)).toEqual(['b', 'a']);
+    key(b, 'Escape');
+  });
+
+  it('tooltip: the element aria-describedby points to exists before the first show', () => {
+    const btn = html('<button data-tooltip="Archive">A</button>');
+    const m = tooltipMixin(btn);
+    const tip = document.getElementById(btn.getAttribute('aria-describedby')!);
+    expect(tip?.textContent).toBe('Archive');
+    expect(tip?.hidden).toBe(true);
+    m.destroy();
+    expect(tip?.isConnected).toBe(false);
+  });
+
+  it('dropdown: follows the select being disabled later', async () => {
+    const sel = html('<select><option>a</option></select>') as HTMLSelectElement;
+    dropdownMixin(sel);
+    const input = sel.previousElementSibling!.querySelector('input')!;
+    sel.disabled = true;
+    await Promise.resolve();
+    expect(input.disabled).toBe(true);
+    sel.disabled = false;
+    await Promise.resolve();
+    expect(input.disabled).toBe(false);
+  });
+});
+
+describe('error details', () => {
+  beforeEach(() => MockIntersectionObserver.install());
+
+  it('wraps a non-Error rejection in an Error, keeping the value as cause', async () => {
+    const list = html('<div></div>');
+    const errors: Error[] = [];
+    list.addEventListener('infinite-scroll:error', e => errors.push(e.detail.error));
+    const m = infiniteScrollMixin(list, { loadMore: () => Promise.reject('offline'), root: 'self' });
+    await m.load();
+    const boom = new Error('boom');
+    const failing = infiniteScrollMixin(html('<div></div>'), { loadMore: () => Promise.reject(boom), root: 'self' });
+    failing.element.addEventListener('infinite-scroll:error', e => errors.push(e.detail.error));
+    await failing.load();
+    expect(errors[0]).toBeInstanceOf(Error);
+    expect(errors[0].message).toBe('offline');
+    expect(errors[0].cause).toBe('offline');
+    expect(errors[1]).toBe(boom); // an Error is passed through as is
+
+    const cell = html('<div>old</div>');
+    const saveErrors: Error[] = [];
+    cell.addEventListener('editable:error', e => saveErrors.push(e.detail.error));
+    const editor = editableMixin(cell, { onSave: () => Promise.reject({ status: 500 }) });
+    editor.start();
+    cell.querySelector('input')!.value = 'new';
+    await editor.save();
+    await flush();
+    expect(saveErrors[0]).toBeInstanceOf(Error);
+    expect(saveErrors[0].cause).toEqual({ status: 500 });
+    expect(cell.textContent).toBe('old');
   });
 });

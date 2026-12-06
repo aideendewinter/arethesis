@@ -12,12 +12,19 @@
  * @module mixins/tooltip
  */
 
-import type { MixinInstance, TooltipOptions } from './types';
+import type { TooltipInstance, TooltipOptions } from './types';
 import { attachPopup, popupHost } from './popup';
 import { uniqueId } from '../utils/dom';
 import { intentMixin } from './intent';
 
-export function tooltipMixin(element: HTMLElement, options: TooltipOptions = {}): MixinInstance {
+/**
+ * Show a tooltip for an element. Returns an instance with `show()`, `hide()`
+ * and `setContent(text)`.
+ *
+ * @param element - The element the tooltip describes.
+ * @param options - See {@link TooltipOptions}.
+ */
+export function tooltipMixin(element: HTMLElement, options: TooltipOptions = {}): TooltipInstance {
   const { placement = 'top', delay = 300 } = options;
   const controller = new AbortController();
   const { signal } = controller;
@@ -33,6 +40,9 @@ export function tooltipMixin(element: HTMLElement, options: TooltipOptions = {})
   const popup = attachPopup(tip, { anchor: () => element, placement, mode: 'hint', follow: false });
   const describedBy = element.getAttribute('aria-describedby');
   element.setAttribute('aria-describedby', [describedBy, tip.id].filter(Boolean).join(' '));
+  // In the document from the start (hidden), so the description is there before it's first shown.
+  tip.textContent = text();
+  popupHost(element).appendChild(tip);
 
   function show(): void {
     const content = text();
@@ -54,7 +64,7 @@ export function tooltipMixin(element: HTMLElement, options: TooltipOptions = {})
   return {
     name: 'tooltip',
     element,
-    options: options as Record<string, unknown>,
+    options,
     show,
     hide: () => {
       intent.cancel();
@@ -63,6 +73,7 @@ export function tooltipMixin(element: HTMLElement, options: TooltipOptions = {})
     /** Change the text. */
     setContent: (value: string) => {
       options.content = value;
+      tip.textContent = value;
       if (!tip.hidden) show();
     },
     destroy: () => {

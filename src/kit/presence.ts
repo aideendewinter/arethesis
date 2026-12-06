@@ -34,7 +34,9 @@ import { uniqueId } from '../utils/dom';
 
 /** What `<a-presence>` needs from a session: `CollabSession` has it. */
 export interface PresenceSource {
+  /** The other people here now. */
   readonly peers: RemoteCursor[];
+  /** Listen for people joining, leaving or changing; returns a function that stops. */
   on(event: 'presence', listener: (peers: RemoteCursor[]) => void): () => void;
 }
 
@@ -83,6 +85,7 @@ interface Person {
   self: boolean;
 }
 
+/** `<a-presence>`: who else is here, as a row of avatars. */
 export class Presence extends Component {
   #session: PresenceSource | null = null;
   #off: (() => void) | null = null;
@@ -97,10 +100,12 @@ export class Presence extends Component {
   #left: string[] = [];
   #announceTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** Changing `max` redraws the avatars. */
   static get observedAttributes(): string[] {
     return ['max'];
   }
 
+  /** Redraws the avatars. */
   attributeChangedCallback(): void {
     this.#render();
   }
@@ -109,6 +114,7 @@ export class Presence extends Component {
   get session(): PresenceSource | null {
     return this.#session;
   }
+  /** Set the session to show; `null` shows only `self`. */
   set session(session: PresenceSource | null) {
     this.#off?.();
     this.#off = null;
@@ -122,13 +128,23 @@ export class Presence extends Component {
   get self(): CollabUser | null {
     return this.#self;
   }
+  /** Set the current user, shown first; `null` hides them. */
   set self(user: CollabUser | null) {
     this.#self = user;
     this.#render();
   }
 
   /** Everyone shown, you first. */
-  get people(): Array<{ id: string; name: string; color: string; self: boolean }> {
+  get people(): Array<{
+    /** `'self'` for you, else the peer's `clientId`. */
+    id: string;
+    /** The name, or `'Guest'` for a peer without one. */
+    name: string;
+    /** Their color, or one from `colorFor(name)`. */
+    color: string;
+    /** Whether this is you. */
+    self: boolean;
+  }> {
     const out: Person[] = [];
     if (this.#self) out.push({ id: 'self', name: this.#self.name, color: this.#self.color ?? colorFor(this.#self.name), self: true });
     for (const peer of this.#session?.peers ?? []) {
@@ -139,6 +155,8 @@ export class Presence extends Component {
   }
 
   protected override onConnected(): void {
+    // Follow the session again after a move (onDisconnected let go of it).
+    if (this.#session && !this.#off) this.#off = this.#session.on('presence', () => this.#render(true));
     if (this.#list) return;
     const list = document.createElement('ul');
     list.className = 'ar-presence';
@@ -171,6 +189,9 @@ export class Presence extends Component {
   }
 
   protected override onDisconnected(): void {
+    // Don't keep a detached element alive (or rendering) through the session's listeners.
+    this.#off?.();
+    this.#off = null;
     for (const tip of this.#tips.splice(0)) tip.destroy();
     this.#list = null;
     if (this.#announceTimer) clearTimeout(this.#announceTimer);
@@ -235,10 +256,15 @@ export class Presence extends Component {
   /** Note who joined and left, and announce them shortly (in batches). */
   #track(people: Person[]): void {
     const now = new Map(people.map(p => [p.id, p.name]));
+    if (!this.hasAttribute('announce')) {
+      // Nothing to announce: don't collect names that would never be read.
+      this.#known = now;
+      return;
+    }
     for (const [id, name] of now) if (!this.#known.has(id) && id !== 'self') this.#joined.push(name);
     for (const [id, name] of this.#known) if (!now.has(id) && id !== 'self') this.#left.push(name);
     this.#known = now;
-    if (!this.hasAttribute('announce') || (!this.#joined.length && !this.#left.length) || this.#announceTimer) return;
+    if ((!this.#joined.length && !this.#left.length) || this.#announceTimer) return;
     this.#announceTimer = setTimeout(() => {
       this.#announceTimer = null;
       const parts: string[] = [];

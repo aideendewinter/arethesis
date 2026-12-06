@@ -24,20 +24,26 @@
  */
 
 import { listboxMixin, type ListboxOption } from '../mixins/listbox';
-import type { MixinInstance } from '../mixins/types';
+import type { ListboxCommitDetail, ListboxInstance } from '../mixins/types';
 import { announce as liveAnnounce } from '../mixins/utils';
 import { uniqueId } from '../utils/dom';
 
+/** Where focus should go after the editor closes: to a neighbouring cell, or stay (`'none'`). */
 export type CellMove = 'up' | 'down' | 'left' | 'right' | 'none';
+/** The editor's input: an `<input type>`, or a listbox of choices for `'select'`. */
 export type CellEditorType = 'text' | 'number' | 'date' | 'email' | 'url' | 'select';
 
+/** What `openCellEditor()` takes. */
 export interface CellEditorOptions {
+  /** The cell being edited. The editor is sized and placed over it. */
   cell: HTMLElement;
   /** A positioned element containing the cell (usually its scroll container); the editor is placed in it. */
   host: HTMLElement;
   /** The raw value to edit (not the formatted text). */
   value: string;
+  /** The kind of input. @default 'text' */
   type?: CellEditorType;
+  /** Options for a `'select'` editor: strings, or listbox options with a value and label. */
   choices?: Array<string | ListboxOption>;
   /** What is being edited, for the input's name and announcements (e.g. "Name"). */
   label: string;
@@ -59,18 +65,31 @@ export interface CellEditorOptions {
   announce?: (message: string) => void;
 }
 
+/** A handle on an open cell editor, returned by `openCellEditor()`. */
 export interface CellEditor {
   /** The input (or, for choices, the combobox). */
   readonly input: HTMLElement;
+  /** The current mode; F2 switches it. `'enter'`: arrows commit and move. `'edit'`: arrows move the caret. */
   readonly mode: 'enter' | 'edit';
+  /** Whether the editor has closed (committed or cancelled). */
   readonly closed: boolean;
   /** Validate and commit; resolves to whether the editor closed. */
   commit(move?: CellMove): Promise<boolean>;
+  /** Close without saving, as Escape does. */
   cancel(): void;
   /** Re-align with the cell (after scrolling or resizing). */
   reposition(): void;
 }
 
+/**
+ * Open a spreadsheet-style editor over a grid cell. It floats in `host`,
+ * takes focus, and handles Enter, Tab, Escape, F2 and the arrow keys as
+ * described above. `commit` is called only when the value changed and passed
+ * `validate`; `onClose` runs once, however the editor closes.
+ *
+ * @param o - The cell, its value, and callbacks.
+ * @returns A handle to commit, cancel or reposition the editor.
+ */
 export function openCellEditor(o: CellEditorOptions): CellEditor {
   const announce = o.announce ?? liveAnnounce;
   const type = o.type ?? 'text';
@@ -90,7 +109,7 @@ export function openCellEditor(o: CellEditorOptions): CellEditor {
   error.hidden = true;
 
   let input: HTMLElement;
-  let listbox: MixinInstance | null = null;
+  let listbox: ListboxInstance | null = null;
   if (type === 'select') {
     input = document.createElement('div');
     input.className = 'ar-cell-editor__input';
@@ -108,7 +127,7 @@ export function openCellEditor(o: CellEditorOptions): CellEditor {
   }
   o.host.appendChild(overlay);
 
-  const textValue = (): string => (listbox ? (listbox.getValue as () => string)() : (input as HTMLInputElement).value);
+  const textValue = (): string => (listbox ? listbox.getValue() : (input as HTMLInputElement).value);
 
   function reposition(): void {
     const cell = o.cell.getBoundingClientRect();
@@ -205,7 +224,7 @@ export function openCellEditor(o: CellEditorOptions): CellEditor {
   }, { signal });
   if (listbox) {
     input.addEventListener('listbox:commit', (e: Event) => {
-      const { key, shiftKey } = (e as CustomEvent<{ key: string; shiftKey: boolean }>).detail;
+      const { key, shiftKey } = (e as CustomEvent<ListboxCommitDetail>).detail;
       const move: CellMove = key === 'Tab' ? (shiftKey ? 'left' : 'right') : key === 'Enter' && o.enterMoves === 'down' ? (shiftKey ? 'up' : 'down') : 'none';
       void commit(move);
     }, { signal });

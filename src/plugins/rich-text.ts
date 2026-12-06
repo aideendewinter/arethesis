@@ -8,13 +8,15 @@
  *
  * - Toolbar: a WAI-ARIA toolbar (arrow keys move between buttons) whose
  *   buttons reflect the current formatting with `aria-pressed`.
- * - Shortcuts: Ctrl/Cmd + B, I, U, K (link), Shift+7/8 (lists).
- * - Events: `rich-text:change` `{ html, text }` plus a bubbling `input` event,
- *   so two-way binding (`inputType: 'rich-text'`) works.
+ * - Shortcuts: Ctrl/Cmd + B, I, U, K (link), Shift+7/8 (lists), for the
+ *   commands in the toolbar.
+ * - Events: `rich-text:change` `{ html, text }` on the element the mixin is
+ *   applied to, plus a bubbling `input` event, so two-way binding
+ *   (`inputType: 'rich-text'`) works.
  *
  * Validators: `richTextMinLength {min}`, `richTextMaxLength {max}`, `noEmptyParagraphs`.
  *
- * @module plugins/rich-text
+ * @module arethesis/plugins/rich-text
  */
 
 import type { ArethesisPlugin } from './types';
@@ -24,17 +26,54 @@ import { htmlToText, sanitizeHtml, type SanitizeOptions } from '../utils/sanitiz
 import { sanitizeUrl } from '../utils/url';
 import { emit } from '../mixins/utils';
 import { uniqueId } from '../utils/dom';
+import { formatShortcut } from '../utils/shortcuts';
 
+/** A toolbar button and editor command. Pass a list to `toolbar`, or run one with the mixin's `command()`. */
 export type RichTextCommand =
   | 'bold' | 'italic' | 'underline' | 'strike' | 'h2' | 'h3' | 'paragraph'
   | 'bulletList' | 'orderedList' | 'blockquote' | 'code' | 'link' | 'clear' | 'undo' | 'redo';
 
+/** Options for the `rich-text` mixin. */
 export interface RichTextOptions {
+  /** The toolbar buttons, in order. Keyboard shortcuts only work for commands in it. @default ['bold', 'italic', 'underline', 'strike', 'h2', 'h3', 'bulletList', 'orderedList', 'blockquote', 'link', 'clear'] */
   toolbar?: RichTextCommand[];
+  /** Text shown while the editor is empty (as `data-placeholder`, styled by the theme). */
   placeholder?: string;
   /** Accessible name for the editor. */
   label?: string;
+  /** What the sanitizer keeps, for the initial content, paste and output. @default the {@link sanitizeHtml} defaults */
   sanitize?: SanitizeOptions;
+}
+
+/** Detail of `rich-text:change`. */
+export interface RichTextChangeDetail {
+  /** The sanitized HTML. */
+  html: string;
+  /** Its plain text. */
+  text: string;
+}
+
+/** The `rich-text` mixin applied to an element. */
+export interface RichTextInstance extends MixinInstance<RichTextOptions> {
+  /** The editable element: the host `<div>`, or the one created for a `<textarea>`. */
+  editor: HTMLElement;
+  /** The sanitized HTML. */
+  getHTML(): string;
+  /** The plain text. */
+  getText(): string;
+  /** Replace the content (sanitized) and fire `rich-text:change`. */
+  setHTML(html: string): void;
+  /** Run a command, as if its toolbar button were pressed. */
+  command(name: RichTextCommand): void;
+}
+
+declare module '../mixins/types' {
+  interface BuiltInMixins {
+    'rich-text': { options: RichTextOptions; instance: RichTextInstance };
+  }
+  interface MixinEventMap {
+    'rich-text:change': CustomEvent<RichTextChangeDetail>;
+  }
 }
 
 const DEFAULT_TOOLBAR: RichTextCommand[] = ['bold', 'italic', 'underline', 'strike', 'h2', 'h3', 'bulletList', 'orderedList', 'blockquote', 'link', 'clear'];
@@ -67,7 +106,12 @@ function exec(command: string, arg?: string): boolean {
   }
 }
 
-function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinInstance {
+/**
+ * Turn a `<div>` (made editable) or a `<textarea>` (hidden and kept in sync)
+ * into a rich-text editor with a toolbar. The returned instance adds
+ * `editor`, `getHTML()`, `getText()`, `setHTML(html)` and `command(name)`.
+ */
+function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): RichTextInstance {
   const controller = new AbortController();
   const { signal } = controller;
   const sourceTextarea = host instanceof HTMLTextAreaElement ? host : null;
@@ -95,9 +139,15 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
   editor.classList.add('rich-text__content');
   editor.setAttribute('role', 'textbox');
   editor.setAttribute('aria-multiline', 'true');
-  if (options.label) editor.setAttribute('aria-label', options.label);
-  if (options.placeholder) editor.dataset.placeholder = options.placeholder;
-  if (!editor.id) editor.id = uniqueId('rich-text');
+  // What these attributes were before, so destroy() can put them back.
+  const previous = new Map<string, string | null>();
+  const set = (name: string, value: string): void => {
+    if (!previous.has(name)) previous.set(name, editor.getAttribute(name));
+    editor.setAttribute(name, value);
+  };
+  if (options.label) set('aria-label', options.label);
+  if (options.placeholder) set('data-placeholder', options.placeholder);
+  if (!editor.id) set('id', uniqueId('rich-text'));
   exec('defaultParagraphSeparator', 'p');
 
   const buttons: HTMLButtonElement[] = [];
@@ -112,7 +162,7 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
     // name is exactly the label (WCAG 2.5.3 "label in name").
     btn.dataset.icon = cmd.icon;
     btn.setAttribute('aria-label', cmd.label);
-    btn.title = cmd.shortcut ? `${cmd.label} (Ctrl+${cmd.shortcut.toUpperCase()})` : cmd.label;
+    btn.title = cmd.shortcut ? `${cmd.label} (${formatShortcut(`Mod+${cmd.shortcut}`)})` : cmd.label;
     btn.tabIndex = buttons.length === 0 ? 0 : -1;
     if (cmd.state || cmd.block) btn.setAttribute('aria-pressed', 'false');
     toolbar.appendChild(btn);
@@ -144,7 +194,7 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
       sourceTextarea.dispatchEvent(new Event('input', { bubbles: true }));
     }
     editor.classList.toggle('is-empty', htmlToText(html).trim() === '');
-    emit(editor, 'rich-text:change', { html, text: htmlToText(html) });
+    emit(host, 'rich-text:change', { html, text: htmlToText(html) });
   }
   editor.classList.toggle('is-empty', htmlToText(editor.innerHTML).trim() === '');
 
@@ -246,15 +296,13 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
     if (!(e.ctrlKey || e.metaKey)) return;
     const key = e.key.toLowerCase();
     const map: Record<string, RichTextCommand> = { b: 'bold', i: 'italic', u: 'underline', k: 'link' };
-    if (map[key] && (options.toolbar ?? DEFAULT_TOOLBAR).includes(map[key])) {
+    const name = e.shiftKey && (key === '7' || key === '&') ? 'orderedList'
+      : e.shiftKey && (key === '8' || key === '*') ? 'bulletList'
+      : map[key];
+    // Only the commands in the toolbar have shortcuts.
+    if (name && (options.toolbar ?? DEFAULT_TOOLBAR).includes(name)) {
       e.preventDefault();
-      run(map[key]);
-    } else if (e.shiftKey && (key === '7' || key === '&')) {
-      e.preventDefault();
-      run('orderedList');
-    } else if (e.shiftKey && (key === '8' || key === '*')) {
-      e.preventDefault();
-      run('bulletList');
+      run(name);
     }
   }, { signal });
   editor.addEventListener('paste', e => {
@@ -274,7 +322,7 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
   return {
     name: 'rich-text',
     element: host,
-    options: options as Record<string, unknown>,
+    options,
     editor,
     getHTML: () => clean(editor.innerHTML),
     getText: () => htmlToText(editor.innerHTML),
@@ -289,6 +337,10 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
       editor.classList.remove('rich-text__content', 'is-empty');
       editor.removeAttribute('role');
       editor.removeAttribute('aria-multiline');
+      for (const [name, value] of previous) {
+        if (value === null) editor.removeAttribute(name);
+        else editor.setAttribute(name, value);
+      }
       if (sourceTextarea) {
         sourceTextarea.hidden = false;
         wrapper.replaceWith(sourceTextarea);
@@ -299,11 +351,16 @@ function richTextMixin(host: HTMLElement, options: RichTextOptions = {}): MixinI
   };
 }
 
+/**
+ * Create the `rich-text` plugin: the `rich-text` mixin and the
+ * `richTextMinLength`, `richTextMaxLength` and `noEmptyParagraphs`
+ * validators. Registered by name as `'rich-text'` when you import `arethesis`.
+ */
 export function richTextPlugin(): ArethesisPlugin {
   return {
     name: 'rich-text',
     version: VERSION,
-    mixins: { 'rich-text': richTextMixin as never },
+    mixins: { 'rich-text': richTextMixin },
     validators: {
       richTextMinLength: {
         fn: (value, params) => {

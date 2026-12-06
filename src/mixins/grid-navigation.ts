@@ -10,10 +10,17 @@
  * @module mixins/grid-navigation
  */
 
-import type { GridNavigationOptions, MixinInstance } from './types';
+import type { GridDirection, GridNavigationInstance, GridNavigationOptions } from './types';
 import { emit } from './utils';
 
-export function gridNavigationMixin(element: HTMLElement, options: GridNavigationOptions = {}): MixinInstance {
+/**
+ * Add spreadsheet keyboard navigation to a table or grid. Returns an instance
+ * with `refresh()`, `focusCell(row, col)` and `activeCell()`.
+ *
+ * @param element - The table or grid container.
+ * @param options - See {@link GridNavigationOptions}.
+ */
+export function gridNavigationMixin(element: HTMLElement, options: GridNavigationOptions = {}): GridNavigationInstance {
   const {
     cellSelector = '[data-cell], td, th[scope="col"], [role="gridcell"]',
     rowSelector = '[data-row], tr, [role="row"]',
@@ -48,7 +55,7 @@ export function gridNavigationMixin(element: HTMLElement, options: GridNavigatio
     (current ?? all[0])?.setAttribute('tabindex', '0');
   }
 
-  function focus(cell: HTMLElement | null, direction = 'focus'): void {
+  function focus(cell: HTMLElement | null, direction: GridDirection = 'focus'): void {
     if (!cell) return;
     if (current && current !== cell) {
       current.tabIndex = -1;
@@ -64,7 +71,7 @@ export function gridNavigationMixin(element: HTMLElement, options: GridNavigatio
     emit(element, 'grid:navigate', { cell, row: pos?.row ?? -1, col: pos?.col ?? -1, direction });
   }
 
-  function move(dRow: number, dCol: number, direction: string): boolean {
+  function move(dRow: number, dCol: number, direction: GridDirection): boolean {
     const all = rows();
     if (!all.length) return false;
     const pos = current ? position(current) : null;
@@ -180,13 +187,15 @@ export function gridNavigationMixin(element: HTMLElement, options: GridNavigatio
   return {
     name: 'grid-navigation',
     element,
-    options: options as Record<string, unknown>,
+    options,
     /** Re-scan cells (call after rows are added or removed). */
     refresh,
+    /** Focus the cell at a row and column index (0-based; the column is clamped to the row). */
     focusCell: (row: number, col: number) => {
       const cells = cellsIn(rows()[row] ?? element);
       focus(cells[Math.min(col, cells.length - 1)] ?? null, 'api');
     },
+    /** The cell that has (or last had) focus, or null. */
     activeCell: () => current,
     destroy: () => {
       controller.abort();

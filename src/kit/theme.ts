@@ -14,18 +14,23 @@
  * <!-- …or inline it from your server or build: themeBootHtml() -->
  * ```
  *
- * @module kit/theme
+ * @module arethesis/components/theme
  */
 
 import { CRITICAL_CSS, POLYCHROME_CRITICAL_CSS } from './theme-boot.generated';
 import { safeStorage, watchStorage } from '../utils/storage';
 
+/** The default localStorage key for the theme choice. */
 export const THEME_STORAGE_KEY = 'ar-theme';
+/** The default localStorage key for the contrast choice. */
 export const CONTRAST_STORAGE_KEY = 'ar-contrast';
 
+/** A theme to use: `light`, `dark`, or `system` to follow the OS. */
 export type ThemeChoice = 'light' | 'dark' | 'system';
+/** A contrast to use: `more` (high contrast), `standard`, or `system` to follow the OS. */
 export type ContrastChoice = 'more' | 'standard' | 'system';
 
+/** The localStorage keys theme choices are kept under. */
 export interface ThemeStorageOptions {
   /** localStorage key for the theme. @default 'ar-theme' */
   themeKey?: string;

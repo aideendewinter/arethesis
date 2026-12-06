@@ -16,7 +16,7 @@
  * - Scroll containers and the page auto-scroll near their edges.
  *
  * Keyboard: focus an item, press Space or Enter to pick it up, use the arrow
- * keys to move it (Left/Right switch containers in a group), Space/Enter to
+ * keys to move it (the cross-axis arrows switch containers in a group), Space/Enter to
  * drop, Escape to cancel. Every step is announced to screen readers.
  *
  * Events on the source container: `sortable:start`, `sortable:move` (the drop
@@ -27,7 +27,7 @@
  * @module mixins/sortable
  */
 
-import type { MixinInstance, SortableOptions, SortDetail } from './types';
+import type { SortableInstance, SortableOptions, SortDetail } from './types';
 import { announce, emit } from './utils';
 
 const groups = new Map<string, Set<HTMLElement>>();
@@ -138,7 +138,14 @@ function distanceTo(rect: DOMRect, x: number, y: number): number {
   return Math.hypot(dx, dy);
 }
 
-export function sortableMixin(element: HTMLElement, options: SortableOptions = {}): MixinInstance {
+/**
+ * Make a container's items reorderable by pointer, touch and keyboard.
+ * Returns an instance with `toArray()`.
+ *
+ * @param element - The container whose children are sorted.
+ * @param options - See {@link SortableOptions}.
+ */
+export function sortableMixin(element: HTMLElement, options: SortableOptions = {}): SortableInstance {
   const controller = new AbortController();
   const { signal } = controller;
   const draggingClass = options.draggingClass ?? 'is-sorting';
@@ -519,6 +526,9 @@ export function sortableMixin(element: HTMLElement, options: SortableOptions = {
     const horizontal = direction(container) === 'horizontal';
     const prevKey = horizontal ? 'ArrowLeft' : 'ArrowUp';
     const nextKey = horizontal ? 'ArrowRight' : 'ArrowDown';
+    // The cross-axis arrows move to the previous or next container of the group.
+    const prevContainerKey = horizontal ? 'ArrowUp' : 'ArrowLeft';
+    const nextContainerKey = horizontal ? 'ArrowDown' : 'ArrowRight';
     const all = containers();
     const ci = all.indexOf(container);
     let change: (() => void) | null = null;
@@ -530,9 +540,9 @@ export function sortableMixin(element: HTMLElement, options: SortableOptions = {
       case nextKey:
         if (index < items.length - 1) change = () => container.insertBefore(item, items[index + 1].nextSibling);
         break;
-      case 'ArrowLeft':
-      case 'ArrowRight': {
-        const other = all[ci + (e.key === 'ArrowLeft' ? -1 : 1)];
+      case prevContainerKey:
+      case nextContainerKey: {
+        const other = all[ci + (e.key === prevContainerKey ? -1 : 1)];
         if (!other) break;
         const otherItems = itemsOf(other);
         change = () => other.insertBefore(item, otherItems[Math.min(index, otherItems.length)] ?? null);
@@ -566,7 +576,7 @@ export function sortableMixin(element: HTMLElement, options: SortableOptions = {
   return {
     name: 'sortable',
     element,
-    options: options as Record<string, unknown>,
+    options,
     /** Ids (`data-id`) of the items in order. */
     toArray: () => itemsOf(element).map(i => i.getAttribute('data-id') ?? ''),
     destroy: () => {

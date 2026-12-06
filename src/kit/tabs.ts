@@ -34,6 +34,13 @@ import { Component } from '../components/component';
 import { defineComponent } from '../components/decorators';
 import { uniqueId } from '../utils/dom';
 
+/** The events `<a-tabs>` fires, by name, with their `detail`. */
+export interface TabsEvents {
+  /** A different tab opened. */
+  'tabs:change': { index: number; tab: HTMLElement; panel: HTMLElement };
+}
+
+/** `<a-tabs>`: tabs over plain markup (the WAI-ARIA tabs pattern). */
 export class Tabs extends Component {
   #tabs: HTMLElement[] = [];
   #panels: HTMLElement[] = [];
@@ -45,10 +52,12 @@ export class Tabs extends Component {
     return this.#selected;
   }
 
+  /** The tab elements (`role="tab"`), in order. A copy. */
   get tabs(): HTMLElement[] {
     return [...this.#tabs];
   }
 
+  /** The panels (`role="tabpanel"`), in the same order as `tabs`. A copy. */
   get panels(): HTMLElement[] {
     return [...this.#panels];
   }
@@ -167,7 +176,11 @@ export class Tabs extends Component {
     this.#tabs.forEach((tab, i) => (tab.tabIndex = i === index ? 0 : -1));
   }
 
-  /** Show a tab. */
+  /**
+   * Show a tab. Fires `tabs:change` if the tab changed, unless `silent`.
+   * @param index - The tab's 0-based index; out-of-range indexes are ignored.
+   * @param options - `focus` moves focus to the tab; `silent` skips the event and the URL update.
+   */
   select(index: number, { focus = false, silent = false }: { focus?: boolean; silent?: boolean } = {}): void {
     const tab = this.#tabs[index];
     if (!tab) return;
@@ -191,7 +204,7 @@ export class Tabs extends Component {
     if (this.hasAttribute('data-hash') && this.#panels[index]) {
       history.replaceState(history.state, '', `#${this.#panels[index].id}`);
     }
-    this.emit('tabs:change', { index, tab, panel: this.#panels[index] });
+    this.emit<TabsEvents['tabs:change']>('tabs:change', { index, tab, panel: this.#panels[index] });
   }
 
   #hashIndex(): number | null {

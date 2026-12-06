@@ -101,3 +101,16 @@ describe('MixinRegistry', () => {
     expect(log).toEqual(['apply:first:{}']);
   });
 });
+
+describe('MixinRegistry dependencies', () => {
+  it('applies a dependency with the options declared for it on the element (regression)', () => {
+    const reg = new MixinRegistry();
+    const log: string[] = [];
+    reg.register('base', fake('base', log));
+    reg.register('child', { fn: fake('child', log), dependencies: ['base'] });
+    const el = document.createElement('div');
+    el.innerHTML = '<p data-mixin="child" data-mixin-base-size="3"></p>';
+    reg.init(el);
+    expect(log).toEqual(['apply:base:{"size":3}', 'apply:child:{}']);
+  });
+});

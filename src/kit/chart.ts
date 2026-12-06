@@ -29,26 +29,64 @@
 
 import { Component } from '../components/component';
 import { defineComponent } from '../components/decorators';
+import { cssEscape } from '../utils/dom';
 
+/** The kind of chart. */
 export type ChartType = 'line' | 'area' | 'bar' | 'stacked-bar';
+/** An x value: a timestamp in ms or a `Date` (time), a number, or a category name. */
 export type ChartX = number | string | Date;
-export type ChartRow = { x: ChartX } & Record<string, unknown>;
+/**
+ * One data point: its `x`, and one value per series key. Values that are
+ * missing, `null` or not finite numbers are gaps.
+ */
+export interface ChartRow {
+  /** The point's position on the x axis. */
+  x: ChartX;
+  /** Series values by key (numbers; anything else is a gap). */
+  [key: string]: ChartX | null | undefined;
+}
 
+/** One series (a line, area or set of bars). */
 export interface ChartSeries {
+  /** The row field holding this series' values. */
   key: string;
+  /** Name shown in the legend, tooltip and data table. */
   label: string;
   /** Any CSS color. @default `var(--ar-chart-N)` by position */
   color?: string;
 }
 
+/** What `Chart.configure()` takes. */
 export interface ChartConfig {
+  /** The kind of chart. */
   type: ChartType;
   /** Accessible name, and the data table's caption. */
   label: string;
+  /** The series to draw, in order. Colors are assigned by position. */
   series: ChartSeries[];
+  /** The initial points, oldest first. @default [] */
   data?: ChartRow[];
-  x?: { type?: 'time' | 'number' | 'category'; format?: (x: ChartX) => string };
-  y?: { min?: number; max?: number; format?: (value: number) => string; label?: string };
+  /** The x axis. */
+  x?: {
+    /**
+     * `'time'` and `'number'` space line and area points by their value;
+     * `'category'` (or unset) spaces them evenly. Bars always sit in even bands.
+     */
+    type?: 'time' | 'number' | 'category';
+    /** Format an x value for labels, the tooltip and the table. @default a time of day for `'time'` and dates, else the number or text */
+    format?: (x: ChartX) => string;
+  };
+  /** The y axis. */
+  y?: {
+    /** Lowest value shown. @default from the data (0 or below for bars and areas) */
+    min?: number;
+    /** Highest value shown. @default from the data */
+    max?: number;
+    /** Format a value for ticks, the tooltip and the table. @default locale number format (compact on the axis from 10,000) */
+    format?: (value: number) => string;
+    /** An axis label. Currently unused: the chart doesn't draw it. */
+    label?: string;
+  };
   /** Keep at most this many points (streaming). */
   maxPoints?: number;
   /** Plot height in px. @default 220 (40 for sparklines) */
@@ -84,6 +122,10 @@ export function niceTicks(min: number, max: number, count = 5): number[] {
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const full = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
+/**
+ * `<a-chart>`: an SVG line, area, bar or stacked-bar chart with a legend,
+ * tooltip, keyboard readout and a data table. Call `configure()` to set it up.
+ */
 export class Chart extends Component {
   #config: ChartConfig | null = null;
   #data: ChartRow[] = [];
@@ -112,10 +154,12 @@ export class Chart extends Component {
     this.#schedule();
   }
 
+  /** The current configuration, or null before `configure()`. */
   get config(): ChartConfig | null {
     return this.#config;
   }
 
+  /** The points currently drawn (after `maxPoints` trimming). */
   get data(): readonly ChartRow[] {
     return this.#data;
   }
@@ -139,6 +183,7 @@ export class Chart extends Component {
   setSeriesVisible(key: string, visible: boolean): void {
     if (visible) this.#hidden.delete(key);
     else this.#hidden.add(key);
+    this.#legend?.querySelector(`.ar-chart__key[data-key="${cssEscape(key)}"]`)?.setAttribute('aria-pressed', String(visible));
     this.#schedule();
   }
 
@@ -308,7 +353,7 @@ export class Chart extends Component {
       this.#frame = 0;
       this.#render();
     };
-    this.#frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (setTimeout(run, 0) as unknown as number);
+    this.#frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : window.setTimeout(run, 0);
   }
 
   /** Draw now (normally batched to the next frame). */

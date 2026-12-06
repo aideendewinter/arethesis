@@ -9,10 +9,12 @@
  */
 
 import type { StoredObject } from './types';
+import type { DataRecord } from '../utils/values';
 
 const STORE_NAME = 'objects';
 const DB_VERSION = 1;
 
+/** Options for {@link PersistenceManager}, and for `persistence` in `init()`. */
 export interface PersistenceOptions {
   /** Database name. @default 'arethesis' */
   dbName?: string;
@@ -33,7 +35,9 @@ interface StorableObject extends Omit<StoredObject, 'sources'> {
 
 type Write = { op: 'put'; value: StorableObject } | { op: 'delete'; key: [string, string] };
 
+/** IndexedDB storage for stored objects. `init()` creates one at `app.persistence`. */
 export class PersistenceManager {
+  /** The IndexedDB database name. */
   readonly dbName: string;
   private readonly maxAge?: number;
   private readonly flushDelay: number;
@@ -44,6 +48,7 @@ export class PersistenceManager {
   private flushing: Promise<void> = Promise.resolve();
   private _available = true;
 
+  /** Create a manager. Nothing is opened until `open()` or the first read or write. */
   constructor(options: PersistenceOptions = {}) {
     this.dbName = options.dbName ?? 'arethesis';
     this.maxAge = options.maxAge;
@@ -215,7 +220,7 @@ export class PersistenceManager {
   }
 
   /** Load one object (null if missing or expired). */
-  async load<T = unknown>(type: string, id: string): Promise<StoredObject<T> | null> {
+  async load<T = DataRecord>(type: string, id: string): Promise<StoredObject<T> | null> {
     await this.flush();
     const raw = await this.request<StorableObject>('readonly', s => s.get([type, id]));
     if (!raw || this.isExpired(raw)) return null;
@@ -233,12 +238,13 @@ export class PersistenceManager {
   }
 
   /** Load objects of one type. */
-  async loadByType<T = unknown>(type: string): Promise<StoredObject<T>[]> {
+  async loadByType<T = DataRecord>(type: string): Promise<StoredObject<T>[]> {
     await this.flush();
     const all = (await this.request<StorableObject[]>('readonly', s => s.index('type').getAll(type))) ?? [];
     return all.filter(r => !this.isExpired(r)).map(r => this.revive<T>(r));
   }
 
+  /** Number of persisted objects (after flushing pending writes), including expired ones not yet evicted. */
   async count(): Promise<number> {
     await this.flush();
     return (await this.request<number>('readonly', s => s.count())) ?? 0;

@@ -11,15 +11,25 @@
  * @module kit/sheet/formula
  */
 
+/** The error codes a formula can produce. */
 export type ErrorCode = '#REF!' | '#DIV/0!' | '#VALUE!' | '#NAME?' | '#CYCLE!' | '#ERROR!';
 
+/**
+ * An error value, such as `#DIV/0!`. Errors are values: they show in the cell
+ * and flow through any formula that reads it.
+ */
 export class FormulaError {
-  constructor(readonly code: ErrorCode) {}
+  constructor(
+    /** Which error. */
+    readonly code: ErrorCode,
+  ) {}
+  /** The error code, e.g. `"#REF!"`. */
   toString(): string {
     return this.code;
   }
 }
 
+/** A computed cell value. Empty cells are `''`. */
 export type CellValue = number | string | boolean | FormulaError;
 
 // ── Addresses ──────────────────────────────────────────────────────────────
@@ -43,10 +53,16 @@ export function colName(index: number): string {
   return s;
 }
 
+/** The address of a 0-based row and column: `address(0, 1)` is `"B1"`. */
 export const address = (row: number, col: number): string => `${colName(col)}${row + 1}`;
 
 /** Parse "B7" into 0-based `{ row, col }`, or null. */
-export function parseAddress(addr: string): { row: number; col: number } | null {
+export function parseAddress(addr: string): {
+  /** 0-based row. */
+  row: number;
+  /** 0-based column. */
+  col: number;
+} | null {
   const m = /^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(addr);
   if (!m || Number(m[2]) < 1) return null;
   return { row: Number(m[2]) - 1, col: colIndex(m[1]) };
@@ -90,20 +106,26 @@ export function tokenize(src: string): Token[] {
 
 // ── Parser ─────────────────────────────────────────────────────────────────
 
-export type Node =
+/**
+ * A parsed formula: a syntax tree from `parseFormula()`, read by
+ * `evaluateFormula()`. `k` is the node kind: a number, text or boolean
+ * literal, a cell reference, a range, a unary or binary operator, or a
+ * function call.
+ */
+export type FormulaNode =
   | { k: 'num'; v: number }
   | { k: 'str'; v: string }
   | { k: 'bool'; v: boolean }
   | { k: 'ref'; ref: string }
   | { k: 'range'; from: string; to: string }
-  | { k: 'unary'; op: string; arg: Node }
-  | { k: 'bin'; op: string; l: Node; r: Node }
-  | { k: 'call'; name: string; args: Node[] };
+  | { k: 'unary'; op: string; arg: FormulaNode }
+  | { k: 'bin'; op: string; l: FormulaNode; r: FormulaNode }
+  | { k: 'call'; name: string; args: FormulaNode[] };
 
 const BINARY: Record<string, number> = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 6 };
 
 /** Parse a formula (without the leading `=`). Throws a FormulaError on bad syntax. */
-export function parse(src: string): Node {
+export function parse(src: string): FormulaNode {
   const tokens = tokenize(src);
   let i = 0;
   const peek = () => tokens[i];
@@ -113,7 +135,7 @@ export function parse(src: string): Node {
     if (!tok || tok.t !== t) throw new FormulaError('#ERROR!');
   };
 
-  function primary(): Node {
+  function primary(): FormulaNode {
     const tok = next();
     if (!tok) throw new FormulaError('#ERROR!');
     switch (tok.t) {
@@ -131,7 +153,7 @@ export function parse(src: string): Node {
       }
       case 'name': {
         expect('(');
-        const args: Node[] = [];
+        const args: FormulaNode[] = [];
         if (peek()?.t !== ')') {
           args.push(expression(0));
           while (peek()?.t === ',') {
@@ -143,7 +165,8 @@ export function parse(src: string): Node {
         return { k: 'call', name: tok.v, args };
       }
       case 'op':
-        if (tok.v === '-' || tok.v === '+') return { k: 'unary', op: tok.v, arg: expression(5) };
+        // Unary signs bind tighter than every binary operator, `^` included (as in Excel: -2^2 is 4).
+        if (tok.v === '-' || tok.v === '+') return { k: 'unary', op: tok.v, arg: primary() };
         throw new FormulaError('#ERROR!');
       case '(': {
         const e = expression(0);
@@ -155,15 +178,15 @@ export function parse(src: string): Node {
     }
   }
 
-  /** Precedence climbing; `^` is right-associative. */
-  function expression(min: number): Node {
+  /** Precedence climbing; every operator is left-associative, `^` included (as in Excel: 2^3^2 is 64). */
+  function expression(min: number): FormulaNode {
     let left = primary();
     for (;;) {
       const tok = peek();
       if (!tok || tok.t !== 'op' || BINARY[tok.v] === undefined || BINARY[tok.v] < min) break;
       next();
       const prec = BINARY[tok.v];
-      const right = expression(tok.v === '^' ? prec : prec + 1);
+      const right = expression(prec + 1);
       left = { k: 'bin', op: tok.v, l: left, r: right };
     }
     return left;
@@ -175,9 +198,9 @@ export function parse(src: string): Node {
 }
 
 /** Every cell a formula reads (ranges expanded). */
-export function references(node: Node, limits?: { rows: number; cols: number }): string[] {
+export function references(node: FormulaNode, limits?: { rows: number; cols: number }): string[] {
   const out: string[] = [];
-  const walk = (n: Node): void => {
+  const walk = (n: FormulaNode): void => {
     switch (n.k) {
       case 'ref': out.push(n.ref.replace(/\$/g, '')); break;
       case 'range': out.push(...expandRange(n.from, n.to, limits)); break;
@@ -205,7 +228,7 @@ export function expandRange(from: string, to: string, limits?: { rows: number; c
 
 // ── Evaluation ─────────────────────────────────────────────────────────────
 
-const isError = (v: unknown): v is FormulaError => v instanceof FormulaError;
+const isError = (v: Arg): v is FormulaError => v instanceof FormulaError;
 
 function toNumber(v: CellValue): number | FormulaError {
   if (isError(v)) return v;
@@ -218,10 +241,13 @@ function toNumber(v: CellValue): number | FormulaError {
 
 const toText = (v: CellValue): string => (typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v));
 
+/** What `evaluateFormula()` reads cells through. */
 export interface EvalContext {
   /** The value of a cell (already computed). */
   get(ref: string): CellValue;
+  /** The sheet's row count; references past it are `#REF!`. */
   rows: number;
+  /** The sheet's column count; references past it are `#REF!`. */
   cols: number;
 }
 
@@ -282,13 +308,22 @@ function aggregate(args: Arg[], fn: (ns: number[]) => number | FormulaError): Ce
   return fn(ns);
 }
 
-export function evaluate(node: Node, ctx: EvalContext): CellValue {
+/**
+ * Evaluate a parsed formula. Cell references are read through `ctx.get`;
+ * references outside `ctx.rows` and `ctx.cols` give `#REF!`. Exported from
+ * `arethesis/components` as `evaluateFormula`.
+ *
+ * @param node - A tree from `parse()` (`parseFormula`).
+ * @param ctx - Reads computed cell values, and the sheet's size.
+ * @returns The value, or a `FormulaError`.
+ */
+export function evaluate(node: FormulaNode, ctx: EvalContext): CellValue {
   const ref = (r: string): CellValue => {
     const pos = parseAddress(r);
     if (!pos || pos.row >= ctx.rows || pos.col >= ctx.cols) return new FormulaError('#REF!');
     return ctx.get(r.replace(/\$/g, ''));
   };
-  const arg = (n: Node): Arg => {
+  const arg = (n: FormulaNode): Arg => {
     if (n.k !== 'range') return evaluate(n, ctx);
     for (const end of [n.from, n.to]) {
       const pos = parseAddress(end);

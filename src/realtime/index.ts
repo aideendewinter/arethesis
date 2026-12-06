@@ -2,7 +2,7 @@
  * Real-time transports and operational transformation. Importing this module
  * lets `app.init()` use the `sse`, `websocket` and `azurePubSub` options.
  *
- * @packageDocumentation
+ * @module arethesis/realtime
  */
 
 import { SSEManager } from './sse-manager';

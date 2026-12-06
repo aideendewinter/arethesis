@@ -18,6 +18,7 @@
  */
 
 import type {
+  ListFilters,
   ListView,
   ListViewConfig,
   ListViewLoader,
@@ -27,6 +28,7 @@ import type {
 } from './types';
 import { stableStringify } from '../utils/path';
 
+/** Registry of every ListView in the app, at `app.listViews`. */
 export class ListViewRegistry {
   private views = new Map<string, ListView>();
   private subscribers = new Map<string, Set<ListViewSubscriber>>();
@@ -46,7 +48,7 @@ export class ListViewRegistry {
     ].join('|');
   }
 
-  /** Set the page loader (done by `Arethesis.init()`). */
+  /** Set the page loader (the `Arethesis` constructor installs one). Replaces the loader for every view. */
   setLoader(loader: ListViewLoader | null): void {
     this.loader = loader;
   }
@@ -72,18 +74,22 @@ export class ListViewRegistry {
     return view;
   }
 
+  /** Get a view by id. */
   get(viewId: string): ListView | undefined {
     return this.views.get(viewId);
   }
 
+  /** Whether a view with this id exists. */
   has(viewId: string): boolean {
     return this.views.has(viewId);
   }
 
+  /** Every registered view. */
   getAll(): ListView[] {
     return Array.from(this.views.values());
   }
 
+  /** Every view of a type. */
   getByType(type: string): ListView[] {
     return this.getAll().filter(v => v.type === type);
   }
@@ -118,7 +124,7 @@ export class ListViewRegistry {
   private run(viewRef: ListView | string, append: boolean, force = false): Promise<void> {
     const view = this.resolve(viewRef);
     if (!view) return Promise.resolve();
-    if (!this.loader) return Promise.reject(new Error('ListViewRegistry has no loader. Call Arethesis.init() first.'));
+    if (!this.loader) return Promise.reject(new Error('ListViewRegistry has no loader. Call setLoader() first, or use the registry at app.listViews.'));
 
     const current = this.inflight.get(view.id);
     if (current) {
@@ -182,6 +188,7 @@ export class ListViewRegistry {
     view.error = undefined;
   }
 
+  /** Set the status to `'loading'` (or `'loading-more'`) and notify. Used by the loader; rarely needed directly. */
   setLoading(viewId: string, isLoadingMore = false): void {
     const view = this.views.get(viewId);
     if (!view) return;
@@ -189,6 +196,7 @@ export class ListViewRegistry {
     this.notify(viewId);
   }
 
+  /** Set the status to `'error'`, store the error and notify. */
   setError(viewId: string, error: Error): void {
     const view = this.views.get(viewId);
     if (!view) return;
@@ -204,12 +212,16 @@ export class ListViewRegistry {
     return view.hasMore && view.status !== 'loading' && view.status !== 'loading-more' && view.status !== 'idle';
   }
 
+  /** The view's next-page cursor, or `null`. */
   getNextCursor(viewId: string): string | null {
     return this.views.get(viewId)?.nextCursor ?? null;
   }
 
-  /** Change filters or sort; resets the view and reloads it if it was loaded. */
-  update(viewId: string, changes: { filters?: Record<string, unknown>; sort?: SortConfig[] }): Promise<void> {
+  /**
+   * Change filters or sort, clear the ids and reload from the first page.
+   * Without a loader (before `init()`), it only resets and notifies.
+   */
+  update(viewId: string, changes: { filters?: ListFilters; sort?: SortConfig[] }): Promise<void> {
     const view = this.views.get(viewId);
     if (!view) return Promise.resolve();
     if (changes.filters) view.filters = { ...changes.filters };
@@ -292,6 +304,7 @@ export class ListViewRegistry {
     this.scheduleRefetch(view);
   }
 
+  /** Mark every view of a type stale (see {@link ListViewRegistry.invalidate}). */
   invalidateByType(type: string): void {
     for (const view of this.getByType(type)) this.invalidate(view.id);
   }
@@ -337,6 +350,10 @@ export class ListViewRegistry {
 
   // ── Subscriptions ────────────────────────────────────────────────────────
 
+  /**
+   * Call `callback` whenever the view changes. Returns an unsubscribe function.
+   * Subscribed views refetch automatically when invalidated.
+   */
   subscribe(viewId: string, callback: ListViewSubscriber): () => void {
     let set = this.subscribers.get(viewId);
     if (!set) {
@@ -344,7 +361,11 @@ export class ListViewRegistry {
       this.subscribers.set(viewId, set);
     }
     set.add(callback);
-    return () => this.subscribers.get(viewId)?.delete(callback);
+    return () => {
+      const subs = this.subscribers.get(viewId);
+      subs?.delete(callback);
+      if (subs?.size === 0) this.subscribers.delete(viewId);
+    };
   }
 
   private notify(viewId: string): void {

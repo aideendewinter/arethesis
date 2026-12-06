@@ -38,10 +38,14 @@ import type { MixinInstance } from './types';
 import { emit } from './utils';
 import { caretAt } from '../utils/text-ranges';
 
+/** How a target was shown or committed. */
 export type IntentVia = 'hover' | 'focus' | 'click' | 'tap' | 'key';
+/** Why a target was cancelled. */
 export type IntentCancelReason = 'leave' | 'blur' | 'moved' | 'toggle' | 'outside' | 'escape' | 'api';
+/** A target: an element, or a text Range with `ranges`. */
 export type IntentTarget = HTMLElement | Range;
 
+/** Options for the `intent` mixin. */
 export interface IntentOptions<T extends IntentTarget = HTMLElement> {
   /** Targets inside the host (delegated). @default the host itself */
   selector?: string;
@@ -65,15 +69,26 @@ export interface IntentOptions<T extends IntentTarget = HTMLElement> {
   click?: boolean;
   /** Dispatch the `intent:*` events (the callbacks run either way). @default true */
   events?: boolean;
+  /** Called when a target is shown (hover or focus). */
   onShow?(target: T, via: IntentVia): void;
+  /** Called when a target is committed (click, tap or Enter). */
   onCommit?(target: T, via: IntentVia): void;
+  /** Called when the active target is cancelled. */
   onCancel?(target: T, reason: IntentCancelReason): void;
 }
 
-export interface IntentInstance<T extends IntentTarget = HTMLElement> extends MixinInstance {
+/** The instance returned by {@link intentMixin}. */
+export interface IntentInstance<T extends IntentTarget = HTMLElement> extends MixinInstance<IntentOptions<T>> {
   /** The active target and whether it's committed, or null. */
-  active(): { target: T; committed: boolean } | null;
+  active(): {
+    /** The active target. */
+    target: T;
+    /** Whether it was committed, not just shown. */
+    committed: boolean;
+  } | null;
+  /** Commit a target from code (reported with `via: 'key'`). */
   commit(target: T): void;
+  /** Cancel the active target (reported with `reason: 'api'`). */
   cancel(): void;
 }
 
@@ -102,7 +117,21 @@ function under(range: Range, x: number, y: number): boolean {
   return false;
 }
 
+/**
+ * Report hover, focus and tap as show, commit and cancel, for text ranges
+ * inside `element`.
+ *
+ * @param element - The host.
+ * @param options - See {@link IntentOptions}; `ranges` is required here.
+ */
 export function intentMixin(element: HTMLElement, options: IntentOptions<Range> & { ranges: NonNullable<IntentOptions['ranges']> }): IntentInstance<Range>;
+/**
+ * Report hover, focus and tap as show, commit and cancel, for the host or its
+ * descendants matching `selector`.
+ *
+ * @param element - The host.
+ * @param options - See {@link IntentOptions}.
+ */
 export function intentMixin(element: HTMLElement, options?: IntentOptions): IntentInstance;
 export function intentMixin(element: HTMLElement, options: IntentOptions<IntentTarget> = {}): IntentInstance<IntentTarget> {
   const { selector, ranges, keyboard = true, delay = 280, grace = 150, tolerance = 10, longPress = 500, click = true, events = true } = options;
@@ -398,7 +427,7 @@ export function intentMixin(element: HTMLElement, options: IntentOptions<IntentT
   return {
     name: 'intent',
     element,
-    options: options as Record<string, unknown>,
+    options,
     active: () => (active ? { target: active, committed } : null),
     commit: target => commit(target, 'key'),
     cancel: () => cancel('api'),

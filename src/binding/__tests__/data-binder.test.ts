@@ -393,3 +393,188 @@ describe('live relative times', () => {
     }
   });
 });
+
+describe('DataBinder regressions', () => {
+  it('checks the matching radio button and reads the checked one, without touching their values', () => {
+    const el = mount(`
+      <input type="radio" name="size" value="s" data-bind="size">
+      <input type="radio" name="size" value="m" data-bind="size">
+      <input type="radio" name="size" value="l" data-bind="size">`);
+    const onChange = vi.fn();
+    const binder = new DataBinder();
+    const handle = binder.bind<{ size: string | null }>(el, { size: 'm' }, { fields: { size: { twoWay: true } }, onChange });
+    const [s, m, l] = Array.from(el.querySelectorAll('input'));
+    expect([s.value, m.value, l.value]).toEqual(['s', 'm', 'l']);
+    expect([s.checked, m.checked, l.checked]).toEqual([false, true, false]);
+    expect(handle.values()).toEqual({ size: 'm' });
+
+    l.checked = true;
+    l.dispatchEvent(new Event('change'));
+    expect(onChange).toHaveBeenLastCalledWith('size', 'l');
+    expect(handle.values()).toEqual({ size: 'l' });
+
+    handle.update({ size: null });
+    expect([s.checked, m.checked, l.checked]).toEqual([false, false, false]);
+    expect(handle.values()).toEqual({ size: null });
+    expect(binder.readValue(s, {})).toBeNull();
+  });
+
+  it('does not warn about async validators while typing, and waits for them before writing back', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const el = mount('<input data-bind="name">');
+    const binder = new DataBinder();
+    binder.validationEngine.registerValidator('remoteOk', async v => v !== 'taken');
+    const onChange = vi.fn();
+    binder.bind(el, { name: '' }, { fields: { name: { twoWay: true, validation: { rules: [{ type: 'required' }, { type: 'remoteOk' }] } } }, onChange });
+    const input = el.querySelector('input')!;
+    input.value = 'taken';
+    input.dispatchEvent(new Event('input'));
+    await flush();
+    expect(warn).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled(); // the async rule rejected it
+    // Between triggers, a value the async rule accepts is still written back.
+    input.value = 'also free';
+    input.dispatchEvent(new Event('input'));
+    await flush();
+    expect(onChange).toHaveBeenCalledWith('name', 'also free');
+    onChange.mockClear();
+    input.value = 'taken';
+    input.dispatchEvent(new Event('change'));
+    await flush();
+    expect(onChange).not.toHaveBeenCalled(); // the async rule failed
+    input.value = 'free';
+    input.dispatchEvent(new Event('change'));
+    await flush();
+    expect(onChange).toHaveBeenCalledWith('name', 'free');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('validates a radio group as one input', async () => {
+    const el = mount(`
+      <input type="radio" name="plan" value="free" data-bind="plan">
+      <input type="radio" name="plan" value="pro" data-bind="plan">`);
+    const handle = new DataBinder().bind(el, { plan: null }, { fields: { plan: { validation: { rules: [{ type: 'required' }] } } } });
+    const [free, pro] = Array.from(el.querySelectorAll('input'));
+    expect((await handle.validate()).valid).toBe(false);
+    expect(free.getAttribute('aria-invalid')).toBe('true');
+    pro.checked = true;
+    pro.dispatchEvent(new Event('change'));
+    await flush();
+    expect(free.getAttribute('aria-invalid')).toBeNull();
+    expect(pro.getAttribute('aria-invalid')).toBeNull();
+    expect((await handle.validate()).valid).toBe(true);
+  });
+
+  it('reuses its summary when the selector matches nothing', async () => {
+    const el = mount('<input data-bind="x">');
+    const handle = new DataBinder().bind(el, {}, { fields: { x: { validation: { rules: [{ type: 'required' }] } } }, showErrorSummary: '.summary' });
+    await handle.validate();
+    await handle.validate();
+    expect(el.querySelectorAll('[data-error-summary]')).toHaveLength(1);
+  });
+
+  it('refreshes a new recent time soon even while only old times are watched', () => {
+    vi.useFakeTimers({ now: new Date(2026, 5, 1, 12, 0, 0) });
+    try {
+      const old = document.createElement('span');
+      const fresh = document.createElement('span');
+      document.body.append(old, fresh);
+      relativeTimes.watch(old, new Date(Date.now() - 3 * 86_400_000), 'en-US');
+      vi.advanceTimersByTime(1_000);
+      relativeTimes.watch(fresh, new Date(), 'en-US');
+      vi.advanceTimersByTime(30_000);
+      expect(fresh.textContent).toBe('30 seconds ago');
+      expect(vi.getTimerCount()).toBe(1);
+      old.remove();
+      fresh.remove();
+    } finally {
+      relativeTimes.stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('DataBinder submit trigger', () => {
+  const submitOf = (form: HTMLFormElement) => {
+    const submits = vi.fn((e: Event) => e.preventDefault()); // stands in for the app's own handler
+    form.addEventListener('submit', submits);
+    return submits;
+  };
+
+  it('validates on submit only, blocks an invalid submit and shows errors and the summary', async () => {
+    const el = mount('<form><div data-error-summary></div><input data-bind="email"><button>Send</button></form>');
+    const form = el.querySelector('form')!;
+    const onValidationError = vi.fn();
+    new DataBinder().bind(form, { email: '' }, {
+      fields: { email: { validation: { rules: [{ type: 'required' }, { type: 'email' }] } } },
+      validateOn: ['submit'],
+      showErrorSummary: true,
+      onValidationError,
+    });
+    const submits = submitOf(form);
+    const input = form.querySelector('input')!;
+    input.value = 'nope';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('blur'));
+    await flush();
+    expect(input.hasAttribute('aria-invalid')).toBe(false); // not while typing or on blur
+
+    form.querySelector('button')!.click();
+    await flush();
+    expect(submits).not.toHaveBeenCalled();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(form.querySelector<HTMLElement>('[data-error-summary]')!.hidden).toBe(false);
+    expect(onValidationError).toHaveBeenCalledTimes(1);
+
+    input.value = 'alice@example.com';
+    form.querySelector('button')!.click();
+    await flush();
+    expect(submits).toHaveBeenCalledTimes(1);
+    expect((submits.mock.calls[0][0] as SubmitEvent).submitter).toBe(form.querySelector('button'));
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  it('waits for async rules, validates once, and ignores repeated submits meanwhile', async () => {
+    const el = mount('<form><div class="host"><input data-bind="name"></div><button>Go</button></form>');
+    const form = el.querySelector('form')!;
+    const host = form.querySelector('.host')!; // the bound element is inside the form
+    const binder = new DataBinder();
+    let release!: (ok: boolean) => void;
+    const remote = vi.fn(() => new Promise<boolean>(r => (release = r)));
+    binder.validationEngine.registerValidator('remote', remote);
+    binder.bind(host, { name: 'x' }, { fields: { name: { validation: { rules: [{ type: 'remote' }] } } }, validateOn: ['submit'] });
+    const submits = submitOf(form);
+    form.requestSubmit();
+    form.requestSubmit(); // a double click while checking
+    await flush();
+    expect(remote).toHaveBeenCalledTimes(1);
+    release(true);
+    await flush();
+    expect(submits).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledTimes(1); // the resubmit isn't validated again
+    // The next submit is validated again.
+    form.requestSubmit();
+    await flush();
+    expect(remote).toHaveBeenCalledTimes(2);
+    release(false);
+    await flush();
+    expect(submits).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing on submit without the trigger, and stops listening when unbound', async () => {
+    const el = mount('<form><input data-bind="name"></form>');
+    const form = el.querySelector('form')!;
+    const binder = new DataBinder();
+    binder.bind(form, {}, { fields: { name: { validation: { rules: [{ type: 'required' }] } } } });
+    const submits = submitOf(form);
+    form.requestSubmit();
+    expect(submits).toHaveBeenCalledTimes(1);
+    binder.bind(form, {}, { fields: { name: { validation: { rules: [{ type: 'required' }] } } }, validateOn: ['submit'] });
+    form.requestSubmit();
+    expect(submits).toHaveBeenCalledTimes(1);
+    binder.unbind(form);
+    form.requestSubmit();
+    expect(submits).toHaveBeenCalledTimes(2);
+  });
+});

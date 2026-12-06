@@ -116,4 +116,36 @@ describe('<a-presence>', () => {
     expect(textOn('rgb(250, 250, 210)')).toBe('#000');
     expect(textOn('tomato')).toBe('#fff');
   });
+  it('only announces changes made while announce is on', async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = '<a-presence></a-presence>';
+      await vi.advanceTimersByTimeAsync(0);
+      const el = document.querySelector<Presence>('a-presence')!;
+      const session = new FakeSession();
+      el.session = session;
+      session.set(['Sappho', 'Diogenes']);
+      session.set([]);
+      await vi.advanceTimersByTimeAsync(1100);
+      el.setAttribute('announce', '');
+      session.set(['Heraclitus']);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(document.querySelector('[aria-live]')!.textContent).toBe('Heraclitus joined');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets go of the session while disconnected, and follows it again when reconnected', async () => {
+    const { el, session, names } = await mount();
+    el.remove();
+    expect(session.listeners).toBe(0);
+    session.set(['Sappho']);
+    document.body.append(el);
+    await flush();
+    expect(session.listeners).toBe(1);
+    expect(names()).toEqual(['Hypatia of Alexandria (you)', 'Sappho']);
+    session.set(['Sappho', 'Diogenes']);
+    expect(names()).toEqual(['Hypatia of Alexandria (you)', 'Sappho', 'Diogenes']);
+  });
 });

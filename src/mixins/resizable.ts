@@ -10,12 +10,18 @@
  * @module mixins/resizable
  */
 
-import type { MixinInstance, ResizableOptions } from './types';
+import type { ResizableInstance, ResizableOptions, Size } from './types';
 import { emit } from './utils';
 
 type Edge = NonNullable<ResizableOptions['handles']>[number];
 
-export function resizableMixin(element: HTMLElement, options: ResizableOptions = {}): MixinInstance {
+/**
+ * Add resize handles to an element. Returns an instance with `size()`.
+ *
+ * @param element - The element to resize.
+ * @param options - See {@link ResizableOptions}.
+ */
+export function resizableMixin(element: HTMLElement, options: ResizableOptions = {}): ResizableInstance {
   const handles = options.handles ?? ['e', 's', 'se'];
   const { minWidth = 40, minHeight = 24, maxWidth = Infinity, maxHeight = Infinity, keyboardStep = 10 } = options;
   const controller = new AbortController();
@@ -24,7 +30,7 @@ export function resizableMixin(element: HTMLElement, options: ResizableOptions =
   element.classList.add('is-resizable');
 
   const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v));
-  const size = (): { width: number; height: number } => {
+  const size = (): Size => {
     const r = element.getBoundingClientRect();
     return { width: Math.round(r.width), height: Math.round(r.height) };
   };
@@ -69,6 +75,8 @@ export function resizableMixin(element: HTMLElement, options: ResizableOptions =
     handle.setAttribute('aria-orientation', edge === 'e' || edge === 'w' ? 'vertical' : 'horizontal');
     handle.setAttribute('aria-label', `Resize ${edge === 'e' || edge === 'w' ? 'width' : edge === 'n' || edge === 's' ? 'height' : 'size'}`);
     handle.setAttribute('aria-valuemin', String(edge === 'e' || edge === 'w' ? minWidth : minHeight));
+    const max = edge === 'e' || edge === 'w' ? maxWidth : maxHeight;
+    if (Number.isFinite(max)) handle.setAttribute('aria-valuemax', String(max));
     handle.style.touchAction = 'none';
     element.appendChild(handle);
     created.push(handle);
@@ -111,7 +119,8 @@ export function resizableMixin(element: HTMLElement, options: ResizableOptions =
       const d = deltas[e.key];
       if (!d) return;
       e.preventDefault();
-      setSize(edge, s.width + d[0], s.height + d[1]);
+      // Arrows move the handle's edge, as a drag does: Left widens from the west edge, Up heightens from the north.
+      setSize(edge, s.width + (edge.includes('w') ? -d[0] : d[0]), s.height + (edge.includes('n') ? -d[1] : d[1]));
       const after = size();
       options.onEnd?.(after);
       emit(element, 'resizable:end', after);
@@ -121,7 +130,8 @@ export function resizableMixin(element: HTMLElement, options: ResizableOptions =
   return {
     name: 'resizable',
     element,
-    options: options as Record<string, unknown>,
+    options,
+    /** The element's current size, rounded to whole px. */
     size,
     destroy: () => {
       controller.abort();

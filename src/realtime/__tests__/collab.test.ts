@@ -5,17 +5,20 @@ import { CollabServer } from '../ot/server';
 import { TextareaAdapter } from '../collab/textarea-adapter';
 import { caretCoordinates, CursorOverlay } from '../collab/cursor-overlay';
 import { TextOperation } from '../ot/text-operation';
-import type { CollabMessage } from '../types';
+import type { CollabMessage, CollabSelection } from '../types';
 import { flush } from '../../../test/helpers';
 
 /** An in-memory WebSocket pair wired to a CollabServer. */
 class Hub {
   sockets = new Map<string, LoopbackSocket>();
-  server = new CollabServer((clientId, message) => {
-    const s = this.sockets.get(clientId);
-    if (s && s.readyState === 1 && !s.paused) s.deliver(message);
-    else s?.missed.push(message);
-  }, docId => (docId === 'doc1' ? 'Hello' : ''));
+  server = this.newServer(docId => (docId === 'doc1' ? 'Hello' : ''));
+  newServer(load: (docId: string) => string): CollabServer {
+    return new CollabServer((clientId, message) => {
+      const s = this.sockets.get(clientId);
+      if (s && s.readyState === 1 && !s.paused) s.deliver(message);
+      else s?.missed.push(message);
+    }, load);
+  }
   counter = 0;
   factory = () => {
     const id = `client-${++this.counter}`;
@@ -28,6 +31,8 @@ class Hub {
 class LoopbackSocket {
   readyState = 0;
   paused = false;
+  /** Messages to the server are lost. */
+  deaf = false;
   missed: CollabMessage[] = [];
   onopen: (() => void) | null = null;
   onclose: ((e: CloseEvent) => void) | null = null;
@@ -41,6 +46,7 @@ class LoopbackSocket {
   }
   send(raw: string): void {
     const msg = JSON.parse(raw);
+    if (this.deaf) return;
     if (msg.type?.startsWith('collab:')) queueMicrotask(() => this.hub.server.handle(this.id, msg));
   }
   deliver(message: CollabMessage): void {
@@ -142,6 +148,114 @@ describe('CollabSession', () => {
     expect(a.s.status).toBe('synced');
   });
 
+  it('recovers from a rejected operation by reloading, and reports the discarded edits', async () => {
+    const ta = makeTextarea();
+    const a = session(ta, 'Alice');
+    await flush(5);
+    const errors = vi.fn();
+    const resets = vi.fn();
+    a.s.on('error', errors);
+    a.s.on('reset', resets);
+    const doc = hub.server.document('doc1');
+    const receive = doc.receive.bind(doc);
+    doc.receive = () => {
+      doc.receive = receive; // reject once
+      throw new Error('rejected');
+    };
+    type(ta, 'Hello!');
+    await flush(10);
+    expect(errors).toHaveBeenCalledWith({ message: 'rejected' });
+    expect(resets).toHaveBeenCalledWith({ reason: 'rejected', previous: 'Hello!', content: 'Hello' });
+    expect(ta.value).toBe('Hello');
+    expect(a.s.status).toBe('synced');
+    // Not stuck: later edits are sent and acknowledged.
+    type(ta, 'Hello?');
+    await flush(10);
+    expect(doc.document).toBe('Hello?');
+    expect(a.s.status).toBe('synced');
+  });
+
+  it('reports local edits it has to discard when the server cannot replay after a reconnect', async () => {
+    const ta = makeTextarea();
+    const a = session(ta, 'Alice');
+    await flush(5);
+    type(ta, 'Hello!');
+    await flush(10);
+    const resets = vi.fn();
+    a.s.on('reset', resets);
+    hub.sockets.get('client-1')!.deaf = true;
+    type(ta, 'Hello!!');
+    await flush(5);
+    hub.sockets.get('client-1')!.close(1006);
+    hub.server = hub.newServer(() => 'Saved'); // the server restarted and lost its history
+    await new Promise(r => setTimeout(r, 30));
+    await flush(10);
+    expect(ta.value).toBe('Saved');
+    expect(resets).toHaveBeenCalledWith({ reason: 'rejoin', previous: 'Hello!!', content: 'Saved' });
+    expect(a.s.status).toBe('synced');
+  });
+
+  it('does not report a reset when the reloaded document is the same', async () => {
+    const ta = makeTextarea();
+    const a = session(ta, 'Alice');
+    await flush(5);
+    type(ta, 'Hello!');
+    await flush(10);
+    const resets = vi.fn();
+    const ready = vi.fn();
+    a.s.on('reset', resets);
+    a.s.on('ready', ready);
+    hub.sockets.get('client-1')!.close(1006);
+    hub.server = hub.newServer(() => 'Hello!'); // restarted, but saved everything
+    await new Promise(r => setTimeout(r, 30));
+    await flush(10);
+    expect(ready).toHaveBeenCalledWith({ content: 'Hello!', revision: 0 });
+    expect(ta.value).toBe('Hello!');
+    expect(resets).not.toHaveBeenCalled();
+  });
+
+  it('maps peer cursors through edits it resends after a reconnect', async () => {
+    const ta1 = makeTextarea();
+    const ta2 = makeTextarea();
+    const a = session(ta1, 'Alice');
+    session(ta2, 'Bo');
+    await flush(5);
+    ta2.setSelectionRange(5, 5);
+    ta2.dispatchEvent(new Event('keyup'));
+    await new Promise(r => setTimeout(r, 80));
+    await flush(5);
+    hub.sockets.get('client-1')!.deaf = true; // the edit never reaches the server
+    type(ta1, 'XXHello');
+    await flush(5);
+    hub.sockets.get('client-1')!.close(1006);
+    await new Promise(r => setTimeout(r, 30));
+    await flush(10);
+    expect(ta2.value).toBe('XXHello');
+    expect(a.s.peers[0].selection).toEqual({ anchor: 7, head: 7 });
+  });
+
+  it('closes every session it opened with closeAll(), once', async () => {
+    const ws = new WebSocketManager({ url: 'ws://x', socketFactory: hub.factory, pingInterval: 0 });
+    const mgr = new CollabManager(() => ws);
+    const s1 = mgr.open('doc1', makeTextarea());
+    const s2 = mgr.open('doc2', makeTextarea());
+    await flush(5);
+    const closed1 = vi.fn();
+    const closed2 = vi.fn();
+    s1.on('close', closed1);
+    s2.on('close', closed2);
+    s1.close();
+    expect(closed1).toHaveBeenCalledTimes(1);
+    const send = vi.spyOn(ws, 'send');
+    mgr.closeAll();
+    expect(closed2).toHaveBeenCalledTimes(1);
+    // s1 was already closed and forgotten: no second collab:leave.
+    expect(send.mock.calls.map(([m]) => m.channel)).toEqual(['doc:doc2']);
+    s2.close();
+    mgr.closeAll();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('reports server errors and requires a websocket through the manager', async () => {
     const ta = makeTextarea();
     const a = session(ta, 'Alice');
@@ -232,7 +346,7 @@ describe('CollabSession over a slow network', () => {
   it.each(Array.from({ length: 25 }, (_, i) => i + 1))('converges with random delays and concurrent edits (seed %i)', async seed => {
     const random = seeded(seed);
     const net = new SlowNet(random, 40);
-    const errors: unknown[] = [];
+    const errors: Array<{ message: string }> = [];
     const sockets = new Map<string, { onmessage: ((e: MessageEvent) => void) | null; readyState: number }>();
     const server = new CollabServer((clientId, message) => {
       const socket = sockets.get(clientId);
@@ -299,7 +413,7 @@ describe('TextareaAdapter', () => {
     const adapter = new TextareaAdapter(ta);
     adapter.setValue('abc');
     const ops: TextOperation[] = [];
-    const selections: unknown[] = [];
+    const selections: CollabSelection[] = [];
     adapter.attach(op => ops.push(op), sel => selections.push(sel));
     ta.dispatchEvent(new Event('compositionstart'));
     type(ta, 'abcあ');

@@ -8,12 +8,16 @@
  * @module utils/storage
  */
 
+/** Which Web Storage to use: `localStorage` or `sessionStorage`. */
 export type StorageKind = 'local' | 'session';
 
+/** A Web Storage wrapper that never throws, returned by {@link safeStorage}. */
 export interface SafeStorage {
+  /** The stored value, or `null` if there is none. */
   get(key: string): string | null;
   /** Store a value; `null` removes it. False if it only went to memory. */
   set(key: string, value: string | null): boolean;
+  /** Remove a value (from storage and from the memory fallback). */
   remove(key: string): void;
   /** False when the real storage is unavailable and values live in memory. */
   readonly persistent: boolean;

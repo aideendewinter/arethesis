@@ -183,6 +183,16 @@ describe('selection-menu', () => {
     expect(menu()!.getAttribute('aria-label')).toBe('Text tools');
   });
 
+  it('removes the tabindex it added to return focus when destroyed (regression)', () => {
+    m = selectionMenuMixin(article, { items });
+    select(article, 0, 4);
+    m.focus();
+    key(document.activeElement!, 'Escape');
+    expect(article.tabIndex).toBe(-1);
+    m.destroy();
+    expect(article.hasAttribute('tabindex')).toBe(false);
+  });
+
   it('remembers which end the selection grows from', () => {
     m = selectionMenuMixin(article, { items });
     const p = article.querySelector('p')!.firstChild!;

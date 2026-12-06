@@ -5,9 +5,15 @@
  */
 
 import type { ObjectRef, ListView, StoredObject } from '../data/types';
+import type { DataValue } from '../utils/values';
 
+/**
+ * A component's state, mirrored to its `data-state` attribute. `empty` is used
+ * by list bindings with no items.
+ */
 export type ComponentState = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
 
+/** Options for `defineComponent`. */
 export interface DefineComponentOptions {
   /** Custom element name (must contain a hyphen). */
   tag: string;
@@ -19,9 +25,22 @@ export interface DefineComponentOptions {
   templateId?: string;
 }
 
+/** What `defineComponent` stores on the class; read it with `getComponentMetadata`. */
 export interface ComponentMetadata extends DefineComponentOptions {
   /** Cache key used by the template loader. */
   templateKey?: string;
+}
+
+/** Detail of the `data-change` event a component emits after writing a two-way edit to the store. */
+export interface DataChangeDetail {
+  /** The object's type. */
+  type: string;
+  /** The object's id. */
+  id: string;
+  /** The field's data path. */
+  field: string;
+  /** The new value. */
+  value: DataValue;
 }
 
 /** What a component can bind to. */

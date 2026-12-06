@@ -143,6 +143,31 @@ describe('<a-tree>', () => {
     expect(document.activeElement).toBe(item('Sparta'));
   });
 
+  it('saves a multi-select value as FormData and restores every id on back/forward (regression)', async () => {
+    const { tree, item } = await mount({ selection: 'multi' }, 'name="places"');
+    const internals = (tree as unknown as { internals: ElementInternals | null }).internals;
+    const setFormValue = internals ? vi.spyOn(internals, 'setFormValue') : null;
+    item('Athens').focus();
+    key(item('Athens'), ' ');
+    item('Sparta').focus();
+    key(item('Sparta'), ' ');
+    expect(tree.value).toEqual(['1', '2']);
+    if (setFormValue) {
+      const [value, state] = setFormValue.mock.lastCall!;
+      expect(state).toBeInstanceOf(FormData);
+      expect(state).toBe(value);
+    }
+    const saved = new FormData();
+    saved.append('places', '1');
+    saved.append('places', '2');
+    tree.formResetCallback();
+    expect(tree.value).toEqual([]);
+    tree.formStateRestoreCallback(saved);
+    expect(tree.value).toEqual(['1', '2']);
+    tree.formStateRestoreCallback('2'); // a single id is saved as a string
+    expect(tree.value).toEqual(['2']);
+  });
+
   it('opens nodes given in `expanded`, and clicking the arrow toggles', async () => {
     const { labels, item } = await mount({ expanded: ['1'], selection: 'single', render: (el, f) => el.setAttribute('data-kids', String(f.kids)) });
     await flush(8);
@@ -152,5 +177,38 @@ describe('<a-tree>', () => {
     expect(labels()).not.toContain('Acropolis');
     item('Sparta').click();
     expect(item('Sparta').getAttribute('aria-selected')).toBe('true');
+  });
+  it('fires tree:toggle for each node `*` opens', async () => {
+    const { tree, item } = await mount();
+    const toggled = vi.fn();
+    tree.addEventListener('tree:toggle', toggled);
+    item('Athens').focus();
+    key(item('Athens'), '*');
+    await flush(8);
+    expect(toggled).toHaveBeenCalledOnce();
+    expect(toggled.mock.calls[0][0].detail).toMatchObject({ key: '1', id: '1', expanded: true });
+    key(item('Athens'), '*'); // already open: nothing changes
+    expect(toggled).toHaveBeenCalledOnce();
+  });
+
+  it('opens nested `expanded` keys with the right node, even when a child shares an id with a top-level node', async () => {
+    const app = getArethesis();
+    const fetch = mockFetch(url => (url.pathname.endsWith('/places')
+      ? { body: [{ id: 1, name: 'Agora', kids: 0 }] }
+      : { body: [{ id: 1, name: 'Athens', kids: 1 }] }));
+    app.http.configure({ baseUrl: '/api', fetch, retry: false });
+    app.defineEndpoint('listFolders', { url: '/folders', type: 'Folder', list: true });
+    app.defineEndpoint('listPlaces', { url: '/places', type: 'Place', list: true });
+    app.store.upsert('Folder', 1, { id: 1, name: 'Athens', kids: 1 });
+    document.body.innerHTML = '<a-tree></a-tree>';
+    await flush();
+    const tree = document.querySelector<Tree>('a-tree')!;
+    tree.configure<{ id: number; kids: number }>({
+      root: { type: 'Folder', endpoint: 'listFolders' },
+      children: f => (f.kids ? { type: 'Place', endpoint: 'listPlaces', filters: { parent: f.id } } : null),
+      expanded: ['1', '1/1'],
+    });
+    await flush(12);
+    expect(Array.from(tree.querySelectorAll('[role=treeitem]')).map(li => li.textContent)).toEqual(['Athens', 'Agora']);
   });
 });

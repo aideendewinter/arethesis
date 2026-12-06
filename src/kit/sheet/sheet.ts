@@ -33,8 +33,11 @@ import { openCellEditor, type CellEditor, type CellMove } from '../cell-editor';
 import { address, colName, FormulaError, parseAddress, shiftFormula, type CellValue } from './formula';
 import { SheetModel } from './model';
 
+/** What `Sheet.configure()` takes. */
 export interface SheetConfig {
+  /** Number of rows. @default 100 */
   rows?: number;
+  /** Number of columns. @default 10 */
   cols?: number;
   /** Initial contents: raw text or `=formulas` by address. */
   cells?: Record<string, string>;
@@ -46,6 +49,20 @@ export interface SheetConfig {
   widths?: Record<string, number>;
   /** Read-only cells (e.g. headings) by address. */
   readOnly?: (addr: string) => boolean;
+}
+
+/** Detail of `sheet:change`. */
+export interface SheetChangeDetail {
+  /** Raw contents by address; `''` means the cell was cleared. */
+  changes: Record<string, string>;
+}
+
+/** Detail of `sheet:select`. */
+export interface SheetSelectDetail {
+  /** The active cell, e.g. `"B2"`. */
+  active: string;
+  /** The selected range, e.g. `"B2:C5"`, or one address. */
+  range: string;
 }
 
 interface Pos {
@@ -65,6 +82,12 @@ const ERROR_HELP: Record<string, string> = {
   '#ERROR!': "Can't read this formula",
 };
 
+/**
+ * `<a-sheet>`: a spreadsheet grid with formulas, range selection,
+ * clipboard, fill and undo. Call `configure()` to set its size and contents.
+ *
+ * Events: `sheet:change` (`{ changes }`) and `sheet:select` (`{ active, range }`).
+ */
 export class Sheet extends Component {
   #config: Required<Pick<SheetConfig, 'rows' | 'cols' | 'label'>> & SheetConfig = { rows: 100, cols: 10, label: 'Spreadsheet' };
   #model = new SheetModel(100, 10);
@@ -85,6 +108,10 @@ export class Sheet extends Component {
   #formula!: HTMLInputElement;
   #drag: { start: Pos; moved: boolean; pointerId: number } | null = null;
 
+  /**
+   * Set the size and contents, replacing everything (and clearing undo
+   * history). Unset options go back to their defaults.
+   */
   configure(config: SheetConfig): void {
     this.#config = { rows: 100, cols: 10, label: 'Spreadsheet', ...config };
     this.#model = new SheetModel(this.#config.rows, this.#config.cols);
@@ -100,6 +127,7 @@ export class Sheet extends Component {
     return this.#model;
   }
 
+  /** The active cell's address, e.g. `"B2"`. */
   get active(): string {
     return address(this.#active.row, this.#active.col);
   }
@@ -112,6 +140,10 @@ export class Sheet extends Component {
     return a === b ? a : `${a}:${b}`;
   }
 
+  /**
+   * A cell's computed value: a number, text, a boolean, or a `FormulaError`.
+   * Empty cells give `''`.
+   */
   getValue(addr: string): CellValue {
     return this.#model.getValue(addr);
   }
@@ -166,10 +198,11 @@ export class Sheet extends Component {
       this.#redo = [];
     }
     this.#model.set(effective);
-    this.emit('sheet:change', { changes: effective });
+    this.emit<SheetChangeDetail>('sheet:change', { changes: effective });
     this.#schedule();
   }
 
+  /** Undo the last local edit. Returns false if there was nothing to undo. */
   undo(): boolean {
     const entry = this.#undo.pop();
     if (!entry || !Object.keys(entry).length) return !!entry && this.undo();
@@ -179,6 +212,7 @@ export class Sheet extends Component {
     return true;
   }
 
+  /** Redo the last undone edit. Returns false if there was nothing to redo. */
   redo(): boolean {
     const entry = this.#redo.pop();
     if (!entry || !Object.keys(entry).length) return !!entry && this.redo();
@@ -244,7 +278,7 @@ export class Sheet extends Component {
       this.#frame = 0;
       this.#render();
     };
-    this.#frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (setTimeout(run, 0) as unknown as number);
+    this.#frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : window.setTimeout(run, 0);
   }
 
   /** Render now (normally batched to the next frame). */
@@ -348,6 +382,7 @@ export class Sheet extends Component {
     this.#grid.setAttribute('aria-activedescendant', this.#cellId(this.#active.row, this.#active.col));
     this.#nameBox.textContent = this.selection;
     if (document.activeElement !== this.#formula) this.#formula.value = this.#model.getRaw(this.active);
+    this.#formula.readOnly = !!cfg.readOnly?.(this.active);
     this.#editor?.reposition();
   }
 
@@ -360,7 +395,7 @@ export class Sheet extends Component {
     if (!extend) this.#anchor = { ...p };
     this.#scrollIntoView(p);
     this.redraw();
-    this.emit('sheet:select', { active: this.active, range: this.selection });
+    this.emit<SheetSelectDetail>('sheet:select', { active: this.active, range: this.selection });
   }
 
   #scrollIntoView(p: Pos): void {
@@ -510,7 +545,11 @@ export class Sheet extends Component {
         case 'PageDown': this.#moveTo({ row: row + page, col }, ke.shiftKey); break;
         case 'Home': this.#moveTo(mod ? { row: 0, col: 0 } : { row, col: 0 }, ke.shiftKey); break;
         case 'End': this.#moveTo(mod ? { row: cfg.rows - 1, col: cfg.cols - 1 } : { row, col: cfg.cols - 1 }, ke.shiftKey); break;
-        case 'Tab': this.#step(ke.shiftKey ? 'left' : 'right'); break;
+        case 'Tab':
+          // Tab moves along the row; at its first or last cell it leaves the grid, so focus is never trapped.
+          if (ke.shiftKey ? col === 0 : col === cfg.cols - 1) handled = false;
+          else this.#step(ke.shiftKey ? 'left' : 'right');
+          break;
         case 'Enter': if (ke.shiftKey) this.#step('up'); else this.#edit('key'); break;
         case 'F2': this.#edit('key'); break;
         case 'Delete':
@@ -588,7 +627,7 @@ export class Sheet extends Component {
       grid.releasePointerCapture?.(pe.pointerId);
       if (!drag) return;
       if (drag.moved) {
-        this.emit('sheet:select', { active: this.active, range: this.selection });
+        this.emit<SheetSelectDetail>('sheet:select', { active: this.active, range: this.selection });
         announce(`Selected ${this.selection}`);
       } else this.#edit('click');
     });
@@ -598,7 +637,7 @@ export class Sheet extends Component {
       const ke = e as KeyboardEvent;
       if (ke.key === 'Enter') {
         ke.preventDefault();
-        this.#commit({ [this.active]: this.#formula.value });
+        if (!this.#formula.readOnly) this.#commit({ [this.active]: this.#formula.value });
         grid.focus();
         this.#step('down');
       } else if (ke.key === 'Escape') {
@@ -608,7 +647,7 @@ export class Sheet extends Component {
       }
     });
     this.listen(this.#formula, 'change', () => {
-      if (this.#formula.value !== this.#model.getRaw(this.active)) this.#commit({ [this.active]: this.#formula.value });
+      if (!this.#formula.readOnly && this.#formula.value !== this.#model.getRaw(this.active)) this.#commit({ [this.active]: this.#formula.value });
     });
   }
 }

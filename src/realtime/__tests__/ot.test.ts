@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { TextOperation } from '../ot/text-operation';
 import { OTClient } from '../ot/client';
-import { OTDocumentServer } from '../ot/server';
+import { CollabServer, OTDocumentServer } from '../ot/server';
 import { rng } from '../../../test/helpers';
+import type { CollabMessage } from '../types';
 
 const ALPHABET = 'abcdefghij XYZ\n';
 
@@ -145,7 +146,7 @@ describe('OTClient + OTDocumentServer', () => {
     }
     const sims: Sim[] = [];
     for (let i = 0; i < clients; i++) {
-      const sim = { doc: initial, inbox: [], outbox: [] } as unknown as Sim;
+      const sim = { doc: initial, inbox: [], outbox: [] } as Partial<Sim> as Sim; // client is set next
       sim.client = new OTClient(0, {
         send: (revision, op) => sim.outbox.push({ revision, op }),
         apply: op => {
@@ -224,5 +225,36 @@ describe('OTClient + OTDocumentServer', () => {
   it('rejects bad revisions on the server', () => {
     const server = new OTDocumentServer('abc');
     expect(() => server.receive(5, new TextOperation().retain(3))).toThrow(/revision/);
+  });
+});
+
+describe('CollabServer', () => {
+  it('only tracks clients that joined a document', () => {
+    const sent: CollabMessage[] = [];
+    const server = new CollabServer((_, message) => sent.push(message));
+    const clients = (server as unknown as { clients: Map<string, object> }).clients;
+    // The WebSocket manager's own messages carry the channel too.
+    server.handle('c1', { type: 'subscribe', channel: 'doc:a' } as never);
+    server.handle('c1', { type: 'collab:op', channel: 'doc:a', payload: { revision: 0, op: ['x'] } });
+    server.handle('c1', { type: 'collab:leave', channel: 'doc:a' });
+    expect(clients.size).toBe(0);
+    expect(sent).toEqual([]);
+    server.handle('c1', { type: 'collab:join', channel: 'doc:a' });
+    expect(clients.size).toBe(1);
+    server.disconnect('c1');
+    expect(clients.size).toBe(0);
+  });
+
+  it('answers malformed messages with collab:error instead of throwing', () => {
+    const sent: CollabMessage[] = [];
+    const server = new CollabServer((_, message) => sent.push(message));
+    server.handle('c1', { type: 'collab:join', channel: 'doc:a' });
+    sent.length = 0;
+    expect(() => server.handle('c1', { type: 'collab:op', channel: 'doc:a' })).not.toThrow();
+    server.handle('c1', { type: 'collab:op', channel: 'doc:a', payload: { revision: 0.5, op: ['x'] } });
+    expect(() => server.handle('c1', { type: 'collab:presence', channel: 'doc:a' })).not.toThrow();
+    expect(() => server.handle('c1', { type: 'collab:annotate', channel: 'doc:a' })).not.toThrow();
+    expect(sent.filter(m => m.type === 'collab:error')).toHaveLength(3);
+    expect(server.document('a').document).toBe('');
   });
 });

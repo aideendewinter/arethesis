@@ -6,7 +6,7 @@
  *
  * toast('Saved');
  * toast('Couldn’t save', { kind: 'error', action: { label: 'Retry', run: save } });
- * connectToasts(getArethesis()); // failed requests and rolled-back edits show up by themselves
+ * connectToasts(getArethesis()); // rolled-back edits show up by themselves (failed requests with `httpError`)
  * ```
  *
  * Messages are read by screen readers: info and success politely
@@ -29,21 +29,33 @@ import type { OptimisticEvent, OptimisticUpdateManager } from '../data/optimisti
 import { supportsPopover } from '../mixins/popup';
 import { announce } from '../mixins/utils';
 
+/** A toast's kind: `error` is announced at once (`role="alert"`), the others politely. */
 export type ToastKind = 'info' | 'success' | 'error';
 
+/** Options for `toast()` and `Toaster.show()`. */
 export interface ToastOptions {
+  /** @default 'info' */
   kind?: ToastKind;
   /** A button on the toast. A toast with an action stays until it's dismissed. */
-  action?: { label: string; run: () => void };
-  /** How long it stays, in ms. `0` keeps it until dismissed. @default 5000 (8000 for errors) */
+  action?: {
+    /** The button's text. */
+    label: string;
+    /** Called when the button is pressed (after the toast is dismissed). */
+    run: () => void;
+  };
+  /** How long it stays, in ms. `0` keeps it until dismissed. Ignored with an `action`. @default 5000 (8000 for errors) */
   timeout?: number;
 }
 
+/** What `toast()` returns. */
 export interface ToastHandle {
+  /** The toast's element. */
   element: HTMLElement;
+  /** Remove the toast now. */
   dismiss(): void;
 }
 
+/** `<a-toast>`: the region toasts appear in. `toast()` adds one if the page has none. */
 export class Toaster extends Component {
   #status: HTMLElement | null = null;
   #alert: HTMLElement | null = null;
@@ -152,10 +164,11 @@ export function toast(message: string, options: ToastOptions | ToastKind = {}): 
   return host.show(message, typeof options === 'string' ? { kind: options } : options);
 }
 
+/** Options for `connectToasts()`. */
 export interface ConnectToastsOptions {
-  /** Message for a rolled-back optimistic change, or `false` for none. */
+  /** Message for a rolled-back optimistic change, or `false` for none. @default a message such as "Couldn’t save that. It’s been undone." */
   rollback?: ((event: OptimisticEvent) => string | false) | false;
-  /** Message for a failed request, or `false` for none. Requests that were cancelled are skipped. */
+  /** Message for a failed request, or `false` for none. Requests that were cancelled are skipped. @default false */
   httpError?: ((error: HttpError) => string | false) | false;
 }
 

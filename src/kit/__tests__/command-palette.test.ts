@@ -144,4 +144,50 @@ describe('<a-command-palette> details', () => {
     key(document.body, 'k', { ctrlKey: true, shiftKey: true });
     p.remove();
   });
+  it('keeps the other sources’ results when a search fails, and reports it', async () => {
+    const p = document.createElement('a-command-palette') as CommandPalette;
+    document.body.appendChild(p);
+    await p.ready;
+    p.addSource({ id: 'local', label: 'Local', commands: () => [{ id: 'zeta', title: 'Zeta', run: () => {} }] });
+    p.addSource({ id: 'broken', label: 'Broken', search: async () => { throw new Error('offline'); } });
+    const errors = vi.fn();
+    p.addEventListener('palette:error', errors);
+    p.open('zeta');
+    await flush(3);
+    expect(Array.from(p.querySelectorAll('[role=option]')).map(o => o.textContent)).toEqual(['Zeta']);
+    expect(errors).toHaveBeenCalledOnce();
+    expect((errors.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ source: 'broken' });
+    p.remove();
+  });
+
+  it('runs every source’s search at once', async () => {
+    const p = document.createElement('a-command-palette') as CommandPalette;
+    document.body.appendChild(p);
+    await p.ready;
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => (release = resolve));
+    const second = vi.fn(() => [{ id: 'b', title: 'beta', run: () => {} }]);
+    p.addSource({ id: 'a', label: 'A', search: async () => { await slow; return [{ id: 'a', title: 'alpha beta', run: () => {} }]; } });
+    p.addSource({ id: 'b', label: 'B', order: 1, search: second });
+    p.open('beta');
+    await flush(2);
+    expect(second).toHaveBeenCalled();
+    release();
+    await flush(3);
+    expect(Array.from(p.querySelectorAll('.ar-palette__heading')).map(h => h.textContent)).toEqual(['A', 'B']);
+    p.remove();
+  });
+
+  it('a stale remover leaves a replacement source alone', async () => {
+    const p = document.createElement('a-command-palette') as CommandPalette;
+    document.body.appendChild(p);
+    await p.ready;
+    const removeOld = p.addSource({ id: 'x', label: 'Old', commands: () => [{ id: 'old', title: 'Old', run: () => {} }] });
+    p.addSource({ id: 'x', label: 'New', commands: () => [{ id: 'new', title: 'New', run: () => {} }] });
+    removeOld();
+    p.open();
+    await flush(2);
+    expect(p.querySelector('[role=option]')!.textContent).toBe('New');
+    p.remove();
+  });
 });

@@ -9,9 +9,9 @@ import type { ConnectionStatus, ReconnectOptions } from './types';
 import { computeBackoff } from '../utils/backoff';
 import { Emitter } from '../utils/emitter';
 
-export interface StatusEvents extends Record<string, unknown> {
+export type StatusEvents = {
   status: ConnectionStatus;
-}
+};
 
 export class ReconnectPolicy extends Emitter<StatusEvents> {
   private attempts = 0;

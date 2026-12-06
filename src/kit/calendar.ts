@@ -36,8 +36,11 @@ import type { ListView, ListViewConfig } from '../data/types';
 import { parseDate, toDateInputValue } from '../utils/dates';
 import { getPath } from '../utils/path';
 import { uniqueId } from '../utils/dom';
+import type { DataRecord } from '../utils/values';
+import { toError } from '../utils/errors';
 
-export interface CalendarConfig<T = Record<string, unknown>> {
+/** Options for `Calendar.configure()`. `T` is the shape of an event's data. */
+export interface CalendarConfig<T extends object = DataRecord> {
   /** Events to show on their days. */
   list?: ListView | ListViewConfig;
   /** The field with each item's date. @default 'date' */
@@ -45,12 +48,35 @@ export interface CalendarConfig<T = Record<string, unknown>> {
   /** Each item's text in a day. @default its `title` or `name` */
   label?: (item: T) => string;
   /** Filter names for the visible range, updated as the month changes (dates as `YYYY-MM-DD`). */
-  range?: { start: string; end: string };
+  range?: {
+    /** The filter that gets the first date on screen. */
+    start: string;
+    /** The filter that gets the last date on screen. */
+    end: string;
+  };
   /** Dates that can't be picked. */
   isDisabled?: (date: Date) => boolean;
 }
 
 type Selection = 'none' | 'single' | 'range';
+
+/** The events `<a-calendar>` fires, by name, with their `detail`. `T` is the shape of an event's data. */
+export interface CalendarEvents<T extends object = DataRecord> {
+  /** A date, or a whole range, was picked. For a single date, `start` and `end` are the date. */
+  'calendar:select': { value: string; start: string; end: string };
+  /** The month shown changed. `month` is 0–11. */
+  'calendar:month': { year: number; month: number };
+  /** A day with items was picked or clicked. `date` is `YYYY-MM-DD`. */
+  'calendar:activate': { date: string; items: T[] };
+  /** Loading the list, or updating its range, failed. */
+  'calendar:error': { error: Error };
+}
+
+/** The configuration with its callbacks taking any item, as the calendar stores it. */
+function erase<N extends object>(config: CalendarConfig<N>): CalendarConfig<object> {
+  const { label } = config;
+  return { ...config, label: label && (item => label(item as N)) };
+}
 
 const iso = toDateInputValue;
 const addDays = (d: Date, n: number): Date => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
@@ -63,8 +89,9 @@ function addMonths(d: Date, n: number): Date {
   return new Date(target.getFullYear(), target.getMonth(), Math.min(d.getDate(), last));
 }
 
-export class Calendar extends FormAssociatedComponent<string> {
-  #config: CalendarConfig = {};
+/** `<a-calendar>`: a month grid to pick a date or a range from. A form control whose value is `YYYY-MM-DD` or `start/end`. */
+export class Calendar<T extends object = DataRecord> extends FormAssociatedComponent<string> {
+  #config: CalendarConfig<object> = {};
   #grid: HTMLTableElement | null = null;
   #title: HTMLElement | null = null;
   #focused = new Date();
@@ -72,17 +99,21 @@ export class Calendar extends FormAssociatedComponent<string> {
   #offs: Array<() => void> = [];
   #pendingStart: Date | null = null;
 
+  /** Changing any of these redraws the month. */
   static get observedAttributes(): string[] {
     return ['min', 'max', 'selection', 'first-day'];
   }
 
-  attributeChangedCallback(): void {
+  /** Redraws the month. */
+  attributeChangedCallback(name: string): void {
+    // A half-picked range doesn't carry over to another selection mode.
+    if (name === 'selection') this.#pendingStart = null;
     if (this.#grid) this.#render();
   }
 
   /** Show events from a list, and how to read them. */
-  configure<T>(config: CalendarConfig<T>): void {
-    this.#config = config as unknown as CalendarConfig;
+  configure<N extends object = T>(config: CalendarConfig<N>): void {
+    this.#config = erase(config);
     for (const off of this.#offs.splice(0)) off();
     this.#view = null;
     if (config.list) {
@@ -90,13 +121,22 @@ export class Calendar extends FormAssociatedComponent<string> {
       this.#view = 'ids' in config.list ? config.list : listViews.getOrCreate(config.list);
       this.#offs.push(listViews.subscribe(this.#view.id, () => this.#render()));
       this.#offs.push(getRuntime().store.subscribeToType(this.#view.type, () => this.#render()));
-      this.#loadRange();
+      if (config.range) this.#loadRange();
+      else if (this.#view.status === 'idle' || this.#view.status === 'stale') {
+        // Without a range there's nothing to refilter by: load the list as it is.
+        listViews.load(this.#view).catch((error: unknown) => this.emit<CalendarEvents<T>['calendar:error']>('calendar:error', { error: toError(error) }));
+      }
     }
     if (this.#grid) this.#render();
   }
 
   /** The month shown: `{ year, month }` (month 0–11). */
-  get month(): { year: number; month: number } {
+  get month(): {
+    /** The full year, such as 2026. */
+    year: number;
+    /** The month, 0 (January) to 11. */
+    month: number;
+  } {
     return { year: this.#focused.getFullYear(), month: this.#focused.getMonth() };
   }
 
@@ -170,7 +210,6 @@ export class Calendar extends FormAssociatedComponent<string> {
     grid.className = 'ar-calendar__grid';
     grid.setAttribute('role', 'grid');
     grid.setAttribute('aria-labelledby', title.id);
-    if (this.#selection === 'range') grid.setAttribute('aria-multiselectable', 'true');
     grid.addEventListener('keydown', e => this.#onKey(e));
     grid.addEventListener('click', e => {
       const cell = (e.target as Element).closest<HTMLElement>('td[data-date]');
@@ -240,13 +279,13 @@ export class Calendar extends FormAssociatedComponent<string> {
   }
 
   /** Items from the list, by day (`YYYY-MM-DD`). */
-  #items(): Map<string, Array<Record<string, unknown>>> {
-    const out = new Map<string, Array<Record<string, unknown>>>();
+  #items(): Map<string, Array<object>> {
+    const out = new Map<string, Array<object>>();
     if (!this.#view) return out;
     const { store } = getRuntime();
     const field = this.#config.dateField ?? 'date';
     for (const id of this.#view.ids) {
-      const data = store.getData<Record<string, unknown>>(this.#view.type, id);
+      const data = store.getData<object>(this.#view.type, id);
       const d = data ? parseDate(getPath(data, field)) : null;
       if (!d || !data) continue;
       const key = iso(d);
@@ -269,6 +308,8 @@ export class Calendar extends FormAssociatedComponent<string> {
     const { start: selStart, end: selEnd } = this.#range();
     const items = this.#items();
     const selection = this.#selection;
+    if (selection === 'range') grid.setAttribute('aria-multiselectable', 'true');
+    else grid.removeAttribute('aria-multiselectable');
     const dayName = new Intl.DateTimeFormat(locale, { weekday: 'short' });
     const longName = new Intl.DateTimeFormat(locale, { weekday: 'long' });
     const fullDate = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -346,8 +387,8 @@ export class Calendar extends FormAssociatedComponent<string> {
     if (hadFocus) grid.querySelector<HTMLElement>('td[tabindex="0"]')?.focus();
   }
 
-  #itemLabel(item: Record<string, unknown>): string {
-    return this.#config.label ? this.#config.label(item) : String(item.title ?? item.name ?? '');
+  #itemLabel(item: object): string {
+    return this.#config.label ? this.#config.label(item) : String(getPath(item, 'title') ?? getPath(item, 'name') ?? '');
   }
 
   // ── Interaction ──────────────────────────────────────────────────────────
@@ -358,7 +399,7 @@ export class Calendar extends FormAssociatedComponent<string> {
     this.#render();
     if (focus) this.#grid?.querySelector<HTMLElement>('td[tabindex="0"]')?.focus();
     if (monthChanged) {
-      this.emit('calendar:month', this.month);
+      this.emit<CalendarEvents<T>['calendar:month']>('calendar:month', this.month);
       this.#loadRange();
     }
   }
@@ -370,14 +411,14 @@ export class Calendar extends FormAssociatedComponent<string> {
     const first = new Date(this.#focused.getFullYear(), this.#focused.getMonth(), 1);
     const start = addDays(first, -((first.getDay() - this.#firstDay() + 7) % 7));
     const filters = { ...this.#view.filters, [range.start]: iso(start), [range.end]: iso(addDays(start, 41)) };
-    void getRuntime().listViews.update(this.#view.id, { filters }).catch(error => this.emit('calendar:error', { error }));
+    void getRuntime().listViews.update(this.#view.id, { filters }).catch((error: unknown) => this.emit<CalendarEvents<T>['calendar:error']>('calendar:error', { error: toError(error) }));
   }
 
   #pick(date: Date): void {
     if (this.#disabled(date)) return;
     this.#moveTo(date);
     const items = this.#items().get(iso(date)) ?? [];
-    if (items.length) this.emit('calendar:activate', { date: iso(date), items });
+    if (items.length) this.emit<CalendarEvents<T>['calendar:activate']>('calendar:activate', { date: iso(date), items: items as T[] });
     const selection = this.#selection;
     if (selection === 'none') return;
     let value: string;
@@ -396,7 +437,7 @@ export class Calendar extends FormAssociatedComponent<string> {
     }
     this.commitValue(value);
     const [start, end] = value.split('/');
-    this.emit('calendar:select', { value, start, end: end ?? start });
+    this.emit<CalendarEvents<T>['calendar:select']>('calendar:select', { value, start, end: end ?? start });
   }
 
   #onKey(e: KeyboardEvent): void {

@@ -27,16 +27,23 @@ import type {
   Subscriber,
   SubscriptionEvent,
 } from './types';
+import type { DataRecord, DataValue } from '../utils/values';
 import { deepMerge, getPath, isPlainObject, safeAssign } from '../utils/path';
 
-type ResolvedTypeConfig = Required<Pick<TypeConfig, 'name' | 'idField' | 'defaultMerge' | 'persist'>> & TypeConfig;
+/** A type's configuration with the defaults filled in, as `getTypeConfig()` returns it. */
+export type ResolvedTypeConfig = Required<Pick<TypeConfig, 'name' | 'idField' | 'defaultMerge' | 'persist'>> & TypeConfig;
 
+/** Storage backend the store writes through to. `Arethesis.init()` wires these to {@link PersistenceManager}. */
 export interface PersistenceHooks {
+  /** Persist an object after a write (not called for `'optimistic'` writes or types with `persist: false`). */
   save(obj: StoredObject): void;
+  /** Remove a persisted object. */
   remove(type: string, id: string): void;
+  /** Remove every persisted object. */
   clear(): void;
 }
 
+/** The normalized, reactive object cache. One per app, at `app.store`. */
 export class ObjectStore {
   private objects = new Map<string, StoredObject>();
   private subscribers = new Map<string, Set<Subscriber>>();
@@ -78,14 +85,14 @@ export class ObjectStore {
   // ── Reads ────────────────────────────────────────────────────────────────
 
   /** Get an object with metadata. Objects past their TTL come back marked `stale`. */
-  get<T = unknown>(type: string, id: string | number): StoredObject<T> | undefined {
+  get<T = DataRecord>(type: string, id: string | number): StoredObject<T> | undefined {
     const obj = this.objects.get(this.key(type, id));
     if (obj) this.applyTtl(obj);
     return obj as StoredObject<T> | undefined;
   }
 
   /** Get just the data payload. */
-  getData<T = unknown>(type: string, id: string | number): T | undefined {
+  getData<T = DataRecord>(type: string, id: string | number): T | undefined {
     return this.get<T>(type, id)?.data;
   }
 
@@ -94,14 +101,14 @@ export class ObjectStore {
     return this.objects.has(this.key(type, id));
   }
 
-  /** Whether an object is missing, stale, or past its TTL. */
+  /** Whether an object is missing, stale (including past its TTL), or in `error`. */
   isStale(type: string, id: string | number): boolean {
     const obj = this.get(type, id);
     return !obj || obj.status === 'stale' || obj.status === 'error';
   }
 
   /** All objects of a type, in insertion order. */
-  getByType<T = unknown>(type: string): StoredObject<T>[] {
+  getByType<T = DataRecord>(type: string): StoredObject<T>[] {
     const results: StoredObject<T>[] = [];
     for (const obj of this.objects.values()) {
       if (obj.type === type) {
@@ -113,15 +120,18 @@ export class ObjectStore {
   }
 
   /** Data of all objects of a type matching a predicate. */
-  query<T = unknown>(type: string, predicate: (data: T) => boolean = () => true): T[] {
+  query<T = DataRecord>(type: string, predicate: (data: T) => boolean = () => true): T[] {
     return this.getByType<T>(type).map(o => o.data).filter(predicate);
   }
 
-  /** Every stored object. */
+  /** Every stored object. Objects past their TTL come back marked `stale`. */
   getAll(): StoredObject[] {
-    return Array.from(this.objects.values());
+    const all = Array.from(this.objects.values());
+    for (const obj of all) this.applyTtl(obj);
+    return all;
   }
 
+  /** Number of stored objects. */
   get size(): number {
     return this.objects.size;
   }
@@ -141,7 +151,7 @@ export class ObjectStore {
    * strategy (shallow by default). If the type has a `versionField` and the
    * incoming value is older than the stored one, the write is skipped.
    */
-  upsert<T = unknown>(type: string, id: string | number, data: T, options: UpsertOptions = {}): StoredObject<T> {
+  upsert<T = DataRecord>(type: string, id: string | number, data: T, options: UpsertOptions = {}): StoredObject<T> {
     const strId = String(id);
     const key = this.key(type, strId);
     const existing = this.objects.get(key) as StoredObject<T> | undefined;
@@ -155,7 +165,7 @@ export class ObjectStore {
 
     const strategy = options.merge ?? config.defaultMerge;
     const merged = existing
-      ? this.merge(existing.data, data, strategy, { source, existingVersion: existing.version, type, id: strId })
+      ? this.merge(existing.data as DataValue, data as DataValue, strategy, { source, existingVersion: existing.version, type, id: strId })
       : this.clean(data);
 
     const stored: StoredObject<T> = {
@@ -181,7 +191,7 @@ export class ObjectStore {
    * Subscribers are notified once per object after all writes are applied.
    * Returns the ids in input order (items without an id are skipped).
    */
-  upsertMany<T = unknown>(type: string, items: T[], options: UpsertOptions = {}): string[] {
+  upsertMany<T = DataRecord>(type: string, items: T[], options: UpsertOptions = {}): string[] {
     const ids: string[] = [];
     this.batch(() => {
       for (const item of items) {
@@ -208,8 +218,9 @@ export class ObjectStore {
     return isPlainObject(data) ? (safeAssign({}, data) as T) : data;
   }
 
-  private merge(existing: unknown, incoming: unknown, strategy: MergeStrategy, ctx: MergeContext): unknown {
-    if (typeof strategy === 'function') return strategy(existing, incoming, ctx);
+  private merge(existing: DataValue, incoming: DataValue, strategy: MergeStrategy, ctx: MergeContext): DataValue {
+    // Custom merges are typed over records; non-record data is passed through as is.
+    if (typeof strategy === 'function') return this.clean(strategy(existing as DataRecord, incoming as DataRecord, ctx));
     switch (strategy) {
       case 'replace':
         return this.clean(incoming);
@@ -291,12 +302,12 @@ export class ObjectStore {
   // ── Subscriptions ────────────────────────────────────────────────────────
 
   /** Subscribe to one object. Returns an unsubscribe function. */
-  subscribe<T = unknown>(type: string, id: string | number, callback: Subscriber<T>): () => void {
+  subscribe<T = DataRecord>(type: string, id: string | number, callback: Subscriber<T>): () => void {
     return this.addSub(this.subscribers, this.key(type, id), callback as Subscriber);
   }
 
   /** Subscribe to every object of a type. */
-  subscribeToType<T = unknown>(type: string, callback: Subscriber<T>): () => void {
+  subscribeToType<T = DataRecord>(type: string, callback: Subscriber<T>): () => void {
     return this.addSub(this.typeSubscribers, type, callback as Subscriber);
   }
 
@@ -354,12 +365,14 @@ export class ObjectStore {
 
   /**
    * Restore an object (e.g. from IndexedDB) without notifying or re-persisting.
-   * Existing in-memory objects win over hydrated ones.
+   * Existing in-memory objects win over hydrated ones, and objects of types
+   * registered with `persist: false` are skipped.
    */
   hydrate<T>(obj: StoredObject<T>): void {
     const key = this.key(obj.type, obj.id);
-    if (this.objects.has(key)) return;
-    const sources = obj.sources instanceof Set ? obj.sources : new Set<string>(obj.sources as unknown as string[]);
+    if (this.objects.has(key) || !this.getTypeConfig(obj.type).persist) return;
+    // IndexedDB stores `sources` as an array; both a Set and an array are iterable.
+    const sources = new Set<string>(obj.sources);
     sources.add('indexeddb');
     const stored: StoredObject<T> = { ...obj, id: String(obj.id), data: this.clean(obj.data), sources };
     this.applyTtl(stored as StoredObject);

@@ -157,4 +157,17 @@ describe('ListViewRegistry', () => {
     expect(reg.get('v')).toBeUndefined();
     expect(reg.getAll()).toEqual([]);
   });
+
+  it('drops empty subscriber sets on unsubscribe (regression)', () => {
+    const reg = new ListViewRegistry();
+    reg.getOrCreate({ id: 'v', type: 'P' });
+    const off = reg.subscribe('v', () => {});
+    off();
+    expect((reg as unknown as { subscribers: Map<string, unknown> }).subscribers.has('v')).toBe(false);
+  });
+
+  it('names setLoader when there is no loader (regression)', async () => {
+    const reg = new ListViewRegistry();
+    await expect(reg.load(reg.getOrCreate({ type: 'P' }))).rejects.toThrow(/setLoader/);
+  });
 });

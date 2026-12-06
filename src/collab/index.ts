@@ -8,7 +8,7 @@
  * const session = getArethesis().collab.open('doc-1', textarea);
  * ```
  *
- * @packageDocumentation
+ * @module arethesis/collab
  */
 
 import { CollabManager } from '../realtime/collab/collab-session';

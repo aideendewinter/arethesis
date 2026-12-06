@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { colIndex, colName, evaluate, FormulaError, parse, parseAddress, shiftFormula } from '../sheet/formula';
+import { colIndex, colName, evaluate, FormulaError, parse, parseAddress, shiftFormula, type CellValue } from '../sheet/formula';
 import { SheetModel } from '../sheet/model';
 
-const calc = (src: string, cells: Record<string, number | string> = {}) =>
+const calc = (src: string, cells: Record<string, CellValue> = {}) =>
   evaluate(parse(src), { get: r => cells[r] ?? '', rows: 100, cols: 26 });
-const code = (v: unknown) => (v instanceof FormulaError ? v.code : v);
+const code = (v: CellValue) => (v instanceof FormulaError ? v.code : v);
 
 describe('formula', () => {
   it('converts addresses', () => {
@@ -17,8 +17,18 @@ describe('formula', () => {
   it('follows precedence and associativity', () => {
     expect(calc('1+2*3')).toBe(7);
     expect(calc('(1+2)*3')).toBe(9);
-    expect(calc('2^3^2')).toBe(512);
-    expect(calc('-2^2')).toBe(-4);
+    // As in Excel: unary minus binds tighter than ^, and ^ is left-associative.
+    expect(calc('2^3^2')).toBe(64);
+    expect(calc('-2^2')).toBe(4);
+    expect(calc('2^-1')).toBe(0.5);
+    expect(calc('-2^3')).toBe(-8);
+    expect(calc('0-2^2')).toBe(-4);
+    expect(calc('-A1^2', { A1: 3 })).toBe(9);
+    expect(calc('2*-3')).toBe(-6);
+    expect(calc('-2*3^2')).toBe(-18);
+    const model = new SheetModel(10, 4);
+    model.set({ A1: '3', B1: '=-A1^2' });
+    expect(model.getValue('B1')).toBe(9);
     expect(calc('10/4-1')).toBe(1.5);
     expect(calc('"a"&1+1')).toBe('a2');
     expect(calc('1+1=2')).toBe(true);
@@ -130,7 +140,7 @@ describe('formula edge cases', () => {
     expect(calc('"a""b"')).toBe('a"b');
     expect(calc('.5*2')).toBe(1);
     expect(calc('1e2')).toBe(100);
-    const errs = { A1: new FormulaError('#REF!') as unknown as number };
+    const errs = { A1: new FormulaError('#REF!') };
     expect(code(calc('SUM(A1:A2)', errs))).toBe('#REF!');
   });
 

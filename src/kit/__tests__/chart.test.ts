@@ -61,6 +61,15 @@ describe('<a-chart>', () => {
     expect(chart.querySelectorAll('.ar-chart__line')).toHaveLength(1);
   });
 
+  it('keeps the legend in step when series are shown and hidden from code', async () => {
+    const chart = await mount({ type: 'line', label: 'Traffic', series: [{ key: 'web', label: 'Web' }, { key: 'api', label: 'API' }], data: rows });
+    const web = chart.querySelector<HTMLButtonElement>('.ar-chart__key[data-key=web]')!;
+    chart.setSeriesVisible('web', false);
+    expect(web.getAttribute('aria-pressed')).toBe('false');
+    chart.setSeriesVisible('web', true);
+    expect(web.getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('reads out points from the keyboard and keeps a data table', async () => {
     const chart = await mount({ type: 'line', label: 'Traffic', series: [{ key: 'web', label: 'Web' }], data: rows, y: { format: v => `${v} rps` } });
     const plot = chart.querySelector<HTMLElement>('.ar-chart__plot')!;
@@ -121,7 +130,7 @@ describe('<a-chart> axes and pointer', () => {
     const time = await mount({ type: 'line', label: 'T', series: [{ key: 'v', label: 'V' }], x: { type: 'time' }, data: [{ x: t0, v: 1 }, { x: new Date(t0 + 60_000), v: 2 }], y: { min: 0, max: 10 } });
     expect(time.querySelectorAll('.ar-chart__tick').length).toBeGreaterThan(2);
     expect(time.querySelector('tbody th')!.textContent).toMatch(/\d/);
-    const custom = await mount({ type: 'bar', label: 'C', series: [{ key: 'v', label: 'V' }], x: { type: 'category', format: x => `<${x}>` }, data: [{ x: 'a', v: -5 }, { x: 'b', v: 3 }, { x: 'c', v: null as unknown as number }] });
+    const custom = await mount({ type: 'bar', label: 'C', series: [{ key: 'v', label: 'V' }], x: { type: 'category', format: x => `<${x}>` }, data: [{ x: 'a', v: -5 }, { x: 'b', v: 3 }, { x: 'c', v: null }] });
     expect(custom.querySelector('tbody th')!.textContent).toBe('<a>');
     expect(custom.querySelectorAll('.ar-chart__bar')).toHaveLength(2);
     expect(custom.querySelector('.ar-chart__grid.is-zero')).not.toBeNull();

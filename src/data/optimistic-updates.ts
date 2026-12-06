@@ -17,27 +17,38 @@
 
 import type { ObjectStore } from './object-store';
 import type { ListViewRegistry } from './list-view-registry';
+import type { DataRecord, DataValue } from '../utils/values';
 import { Emitter } from '../utils/emitter';
 import { deepEqual, isPlainObject } from '../utils/path';
+import { toError } from '../utils/errors';
 
+/** The kind of optimistic operation. */
 export type OptimisticKind = 'update' | 'create' | 'delete';
 
+/** Payload of the `start`, `commit` and `rollback` events. */
 export interface OptimisticEvent {
+  /** Operation id (`op_1`, `op_2`, ...). */
   id: string;
+  /** What the operation does. */
   kind: OptimisticKind;
+  /** Object type. */
   type: string;
+  /** Object id; for creates, the temporary id. */
   objectId: string;
-  error?: unknown;
+  /** The error that caused a rollback, usually an `HttpError`. Anything the API call threw that isn't an `Error` is wrapped in one, with the original value as `cause`. */
+  error?: Error;
   /** For creates: the id the server assigned (replacing the temporary `objectId`). */
   resultId?: string;
 }
 
-export interface OptimisticEvents extends Record<string, unknown> {
+/** Events emitted by {@link OptimisticUpdateManager}. */
+export interface OptimisticEvents {
   start: OptimisticEvent;
   commit: OptimisticEvent;
   rollback: OptimisticEvent;
 }
 
+/** Options for `optimistic.create()`. */
 export interface CreateOptions {
   /** Temporary id to use until the server responds. Generated if omitted. */
   tempId?: string;
@@ -49,20 +60,24 @@ export interface CreateOptions {
 
 const ABSENT = Symbol('absent');
 
+/** Optimistic create, update and delete with field-level rollback, at `app.optimistic`. */
 export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
   private pending = new Map<string, OptimisticEvent>();
   private counter = 0;
 
+  /** Create a manager over a store and its list views. `Arethesis` creates one for you. */
   constructor(private store: ObjectStore, private listViews: ListViewRegistry) {
     super();
   }
 
   /**
    * Optimistically merge `changes` into an object, then run `apiCall`.
-   * If it resolves with an object, that becomes the stored value; if it throws,
-   * the changed fields are restored and the error is rethrown.
+   * If it resolves with a plain object, that is merged into the stored object
+   * (with the type's merge strategy); if it throws, the changed fields are
+   * restored and the error is rethrown. Throws right away if the object is not
+   * in the store.
    */
-  async update<T extends Record<string, unknown>>(
+  async update<T extends object = DataRecord>(
     type: string,
     id: string | number,
     changes: Partial<T>,
@@ -72,14 +87,15 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
     const existing = this.store.get<T>(type, objectId);
     if (!existing) throw new Error(`Cannot update ${type}:${objectId}: not in the store`);
 
-    const before = existing.data as Record<string, unknown>;
-    const previous = new Map<string, unknown>();
-    for (const key of Object.keys(changes)) {
+    const before = existing.data as DataRecord;
+    const patch = changes as DataRecord;
+    const previous = new Map<string, DataValue | typeof ABSENT>();
+    for (const key of Object.keys(patch)) {
       previous.set(key, Object.prototype.hasOwnProperty.call(before, key) ? before[key] : ABSENT);
     }
 
     const op = this.begin('update', type, objectId);
-    this.store.upsert(type, objectId, { ...before, ...changes }, { source: 'optimistic', merge: 'replace' });
+    this.store.upsert(type, objectId, { ...before, ...patch }, { source: 'optimistic', merge: 'replace' });
 
     try {
       const result = await apiCall();
@@ -91,17 +107,17 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
       this.end(op, 'commit');
       return result;
     } catch (err) {
-      const current = this.store.get<Record<string, unknown>>(type, objectId);
+      const current = this.store.get(type, objectId);
       if (current) {
-        const restored: Record<string, unknown> = { ...current.data };
+        const restored: DataRecord = { ...current.data };
         for (const [key, prev] of previous) {
-          if (!deepEqual(current.data[key], (changes as Record<string, unknown>)[key])) continue;
+          if (!deepEqual(current.data[key], patch[key])) continue;
           if (prev === ABSENT) delete restored[key];
           else restored[key] = prev;
         }
         this.store.upsert(type, objectId, restored, { source: 'rollback', merge: 'replace' });
       }
-      this.end(op, 'rollback', err);
+      this.end(op, 'rollback', toError(err));
       throw err;
     }
   }
@@ -111,7 +127,7 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
    * to list views. When the server responds, the temporary id is swapped for
    * the real one everywhere.
    */
-  async create<T extends Record<string, unknown>>(
+  async create<T extends object = DataRecord>(
     type: string,
     data: T,
     apiCall: () => Promise<T>,
@@ -141,7 +157,7 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
     } catch (err) {
       this.listViews.removeFromAll(type, tempId);
       this.store.delete(type, tempId);
-      this.end(op, 'rollback', err);
+      this.end(op, 'rollback', toError(err));
       throw err;
     }
   }
@@ -150,7 +166,7 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
    * Optimistically delete an object and remove it from every list view of its
    * type. On failure it is restored at its original positions.
    */
-  async delete(type: string, id: string | number, apiCall: () => Promise<unknown>): Promise<void> {
+  async delete<R = void>(type: string, id: string | number, apiCall: () => Promise<R>): Promise<void> {
     const objectId = String(id);
     const existing = this.store.get(type, objectId);
     if (!existing) throw new Error(`Cannot delete ${type}:${objectId}: not in the store`);
@@ -166,7 +182,7 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
     } catch (err) {
       this.store.upsert(type, objectId, snapshot, { source: 'rollback', merge: 'replace' });
       for (const [viewId, index] of positions) this.listViews.optimisticAdd(viewId, objectId, index);
-      this.end(op, 'rollback', err);
+      this.end(op, 'rollback', toError(err));
       throw err;
     }
   }
@@ -178,7 +194,7 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
     return op;
   }
 
-  private end(op: OptimisticEvent, outcome: 'commit' | 'rollback', error?: unknown, resultId?: string): void {
+  private end(op: OptimisticEvent, outcome: 'commit' | 'rollback', error?: Error, resultId?: string): void {
     this.pending.delete(op.id);
     this.emit(outcome, { ...op, ...(error === undefined ? {} : { error }), ...(resultId === undefined ? {} : { resultId }) });
   }
@@ -198,10 +214,12 @@ export class OptimisticUpdateManager extends Emitter<OptimisticEvents> {
     return false;
   }
 
+  /** Whether any operation is in flight. */
   hasPending(): boolean {
     return this.pending.size > 0;
   }
 
+  /** Number of operations in flight. */
   get pendingCount(): number {
     return this.pending.size;
   }

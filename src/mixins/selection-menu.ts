@@ -34,16 +34,21 @@ import { attachPopup, popupHost, type Popup } from './popup';
 import { announce, emit } from './utils';
 import { uniqueId } from '../utils/dom';
 
+/** A button in the selection menu. */
 export interface SelectionMenuItem {
+  /** The text shown (or the accessible name, with `iconOnly`). */
   label: string;
+  /** Action name reported in `selection-menu:select`. */
   action: string;
   /** A short glyph shown before the label (text, not HTML). */
   icon?: string;
   /** Show only the icon (the label becomes its accessible name and tooltip). */
   iconOnly?: boolean;
+  /** Shown but not clickable, and skipped by the keyboard. */
   disabled?: boolean;
 }
 
+/** Options for the `selection-menu` mixin. */
 export interface SelectionMenuOptions {
   /** The buttons, or a function of the selection that returns them. */
   items?: SelectionMenuItem[] | ((range: Range, text: string) => SelectionMenuItem[]);
@@ -57,13 +62,17 @@ export interface SelectionMenuOptions {
   label?: string;
   /** Tell screen readers when it appears. @default true */
   announce?: boolean;
+  /** Called with the action and the selection when a button is pressed. */
   onSelect?: (action: string, range: Range, text: string) => void;
 }
 
-export interface SelectionMenuInstance extends MixinInstance {
+/** The instance returned by {@link selectionMenuMixin}. */
+export interface SelectionMenuInstance extends MixinInstance<SelectionMenuOptions> {
+  /** Whether the toolbar is showing. */
   isOpen(): boolean;
   /** The selection it's open for. */
   range(): Range | null;
+  /** Hide it; it won't reopen for the same selection. */
   close(): void;
   /** Move focus into the toolbar. */
   focus(): void;
@@ -71,6 +80,12 @@ export interface SelectionMenuInstance extends MixinInstance {
 
 const FIELD = 'input, textarea, select';
 
+/**
+ * Show a toolbar beside text selected inside `element`.
+ *
+ * @param element - The container whose selections get the toolbar.
+ * @param options - See {@link SelectionMenuOptions}.
+ */
 export function selectionMenuMixin(element: HTMLElement, options: SelectionMenuOptions = {}): SelectionMenuInstance {
   const { minLength = 1, label = 'Selection actions', announce: shouldAnnounce = true } = options;
   const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
@@ -90,6 +105,8 @@ export function selectionMenuMixin(element: HTMLElement, options: SelectionMenuO
   let returnFocus: HTMLElement | null = null;
   let frame = 0;
   let announced = false;
+  /** Whether leaving the toolbar made the element focusable (removed on destroy). */
+  let addedTabIndex = false;
 
   const anchorRect = (): DOMRect => {
     if (!saved) return new DOMRect();
@@ -217,7 +234,7 @@ export function selectionMenuMixin(element: HTMLElement, options: SelectionMenuO
   const schedule = (): void => {
     if (frame) return;
     frame = -1;
-    const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(update) : (setTimeout(update, 16) as unknown as number);
+    const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(update) : window.setTimeout(update, 16);
     if (frame === -1) frame = id;
   };
 
@@ -235,7 +252,10 @@ export function selectionMenuMixin(element: HTMLElement, options: SelectionMenuO
     restoreSelection(range);
     const target = returnFocus && returnFocus !== document.body && element.contains(returnFocus) ? returnFocus : element;
     returnFocus = null;
-    if (target === element && element.tabIndex < 0 && !element.hasAttribute('tabindex')) element.tabIndex = -1;
+    if (target === element && element.tabIndex < 0 && !element.hasAttribute('tabindex')) {
+      element.tabIndex = -1;
+      addedTabIndex = true;
+    }
     target.focus({ preventScroll: true });
     // Focusing can move the selection; put it back.
     restoreSelection(range);
@@ -305,7 +325,7 @@ export function selectionMenuMixin(element: HTMLElement, options: SelectionMenuO
   return {
     name: 'selection-menu',
     element,
-    options: options as Record<string, unknown>,
+    options,
     isOpen: () => open,
     range: () => saved?.cloneRange() ?? null,
     close: () => {
@@ -318,6 +338,7 @@ export function selectionMenuMixin(element: HTMLElement, options: SelectionMenuO
       controller.abort();
       popup.destroy();
       menu.remove();
+      if (addedTabIndex) element.removeAttribute('tabindex');
     },
   };
 }

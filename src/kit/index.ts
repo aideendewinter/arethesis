@@ -14,7 +14,7 @@
  * published as `arethesis/tokens/*`. See `setTheme`, `setContrast` and
  * `themeBootHtml` for switching themes without a flash.
  *
- * @packageDocumentation
+ * @module arethesis/components
  */
 
 import './elements/data-table';
@@ -35,39 +35,55 @@ import './elements/calendar';
 import './elements/presence';
 
 export { DataTable } from './data-table';
-export type { DataTableColumn, DataTableConfig } from './data-table';
+export type { DataTableColumn, DataTableConfig, DataTableRowSelectDetail, DataTableSaveDetail, DataTableSaveErrorDetail } from './data-table';
 export { FlexView } from './flex-view';
-export type { FlexPanelConfig, FlexViewConfig } from './flex-view';
+export type { FlexPanelConfig, FlexViewConfig, FlexLayoutChangeDetail, FlexPanelResizeDetail } from './flex-view';
 export { List } from './list';
 export { Form } from './form';
+export type { FormSubmitSuccessDetail, FormSubmitErrorDetail, FormSubmitValidDetail } from './form';
 export { Chart, niceTicks } from './chart';
 export type { ChartConfig, ChartRow, ChartSeries, ChartType, ChartX } from './chart';
 export { CommandPalette, storeSource } from './command-palette';
-export type { PaletteCommand, PaletteSource } from './command-palette';
+export type { PaletteCommand, PaletteEvents, PaletteSource } from './command-palette';
 export { Sheet } from './sheet/sheet';
-export type { SheetConfig } from './sheet/sheet';
+export type { SheetConfig, SheetChangeDetail, SheetSelectDetail } from './sheet/sheet';
 export { SheetModel } from './sheet/model';
 export { parse as parseFormula, evaluate as evaluateFormula, shiftFormula, FormulaError, address, parseAddress, colName, colIndex } from './sheet/formula';
-export type { CellValue, ErrorCode } from './sheet/formula';
+export type { CellValue, ErrorCode, FormulaNode, EvalContext } from './sheet/formula';
 export { openCellEditor } from './cell-editor';
 export type { CellEditor, CellEditorOptions, CellMove, CellEditorType } from './cell-editor';
 export { Combobox } from './combobox';
-export type { ComboboxConfig, ComboboxOption, ComboboxSource } from './combobox';
+export type { ComboboxConfig, ComboboxEvents, ComboboxOption, ComboboxSource } from './combobox';
 export { Toaster, toast, connectToasts } from './toast';
 export type { ToastOptions, ToastHandle, ToastKind, ConnectToastsOptions } from './toast';
 export { Tabs } from './tabs';
+export type { TabsEvents } from './tabs';
 export { Tree } from './tree';
 export { Calendar } from './calendar';
 export { Presence, initials, colorFor, textOn } from './presence';
 export type { PresenceSource } from './presence';
-export type { CalendarConfig } from './calendar';
-export type { TreeConfig } from './tree';
+export type { CalendarConfig, CalendarEvents } from './calendar';
+export type { TreeConfig, TreeEvents } from './tree';
 export { Dialog, confirm } from './dialog';
-export type { ConfirmOptions } from './dialog';
+export type { ConfirmOptions, DialogEvents } from './dialog';
 export { Kanban } from './kanban';
-export type { KanbanColumn, KanbanConfig } from './kanban';
+export type {
+  KanbanColumn,
+  KanbanConfig,
+  KanbanEndpoint,
+  KanbanSaveRequest,
+  KanbanCreateRequest,
+  KanbanRemoveRequest,
+  KanbanMoveDetail,
+  KanbanMovedDetail,
+  KanbanMoveErrorDetail,
+  KanbanCreateDetail,
+  KanbanDeleteDetail,
+  KanbanErrorDetail,
+  KanbanActionDetail,
+} from './kanban';
 export { MarkdownEditor } from './markdown-editor';
-export type { MarkdownLayout, MarkdownMark } from './markdown-editor';
+export type { MarkdownCommand, MarkdownEditorEvents, MarkdownLayout, MarkdownMark } from './markdown-editor';
 export { renderMarkdown, renderInline, markdownOutline } from './markdown/render';
 export type { OutlineEntry } from './markdown/render';
 export { highlightMarkdown, highlightLine, highlightInline } from './markdown/highlight';

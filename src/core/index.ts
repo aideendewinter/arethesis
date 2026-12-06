@@ -12,7 +12,7 @@
  * For the `sse`, `websocket` and `azurePubSub` options, add
  * `import 'arethesis/realtime'`.
  *
- * @packageDocumentation
+ * @module arethesis/core
  */
 
 export { Arethesis, getArethesis, defineType, defineEndpoint, VERSION } from './arethesis';
@@ -21,10 +21,10 @@ export type { ArethesisConfig } from './types';
 
 // Data
 export { ObjectStore } from '../data/object-store';
-export type { PersistenceHooks } from '../data/object-store';
+export type { PersistenceHooks, ResolvedTypeConfig } from '../data/object-store';
 export { ListViewRegistry } from '../data/list-view-registry';
 export { OptimisticUpdateManager } from '../data/optimistic-updates';
-export type { OptimisticEvent, OptimisticKind, CreateOptions } from '../data/optimistic-updates';
+export type { OptimisticEvent, OptimisticEvents, OptimisticKind, CreateOptions } from '../data/optimistic-updates';
 export { PersistenceManager } from '../data/persistence-manager';
 export type { PersistenceOptions } from '../data/persistence-manager';
 export type * from '../data/types';
@@ -46,7 +46,7 @@ export type * from '../components/types';
 
 // Binding & validation
 export { DataBinder, formatRelative, RelativeTimeTicker, relativeTimes, isFormAssociated } from '../binding/data-binder';
-export type { BindingHandle } from '../binding/data-binder';
+export type { BindingHandle, FormValueElement } from '../binding/data-binder';
 export { ValidationEngine } from '../binding/validation-engine';
 export type * from '../binding/types';
 
@@ -61,7 +61,7 @@ export { sanitizeHtml, htmlToText } from '../utils/sanitize';
 export type { SanitizeOptions } from '../utils/sanitize';
 export { sanitizeUrl } from '../utils/url';
 export { html, unsafeHtml, escapeHtml, setHtml, isSafeHtml } from '../utils/html';
-export type { SafeHtml } from '../utils/html';
+export type { SafeHtml, HtmlValue } from '../utils/html';
 export { safeStorage, watchStorage } from '../utils/storage';
 export type { SafeStorage, StorageKind } from '../utils/storage';
 export { definePrefs } from '../utils/prefs';
@@ -73,11 +73,13 @@ export { shortcuts, shortcutList, shortcutKeys, formatShortcut, renderShortcutHe
 export type { ShortcutBinding, ShortcutMap, ShortcutOptions, ShortcutInfo, ShortcutPaletteSource } from '../utils/shortcuts';
 export { pushLayer, topLayer, openLayers } from '../utils/layers';
 export type { Layer, LayerKind } from '../utils/layers';
-export type { Prefs, PrefsOptions } from '../utils/prefs';
+export type { Prefs, PrefsOptions, PrefsSchema } from '../utils/prefs';
 export { fuzzyMatch, fuzzyFilter, highlightMatch } from '../utils/fuzzy';
 export { computeWindow } from '../utils/virtual-window';
 export type { WindowInput, WindowRange } from '../utils/virtual-window';
 export type { FuzzyMatch } from '../utils/fuzzy';
 export { parseDate, formatDatePattern, toDateInputValue, toDateTimeInputValue } from '../utils/dates';
 export { getPath, setPath, deepMerge, deepEqual } from '../utils/path';
+export type { JsonPrimitive, JsonValue, JsonObject, DataValue, DataRecord } from '../utils/values';
 export { Emitter } from '../utils/emitter';
+export type { Listener } from '../utils/emitter';

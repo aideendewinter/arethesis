@@ -5,6 +5,7 @@
  * @module utils/virtual-window
  */
 
+/** Input to {@link computeWindow}. */
 export interface WindowInput {
   /** Top of the list relative to the top of the visible area, in px (negative once scrolled past). */
   listTop: number;
@@ -14,16 +15,25 @@ export interface WindowInput {
   itemSize: number;
   /** Number of items in the list. */
   count: number;
-  /** Extra items to render on each side. */
+  /** Extra items to render above and below what's visible. */
   overscan: number;
 }
 
 /** The items to render: `start` (inclusive) to `end` (exclusive). */
 export interface WindowRange {
+  /** First item to render (inclusive). */
   start: number;
+  /** Item after the last one to render (exclusive). */
   end: number;
 }
 
+/**
+ * Which items of a list of equal-height rows to render for the visible area.
+ *
+ * ```ts
+ * const { start, end } = computeWindow({ listTop: list.getBoundingClientRect().top, viewport: innerHeight, itemSize: 32, count: rows.length, overscan: 5 });
+ * ```
+ */
 export function computeWindow({ listTop, viewport, itemSize, count, overscan }: WindowInput): WindowRange {
   if (count <= 0) return { start: 0, end: 0 };
   const size = Math.max(1, itemSize);

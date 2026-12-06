@@ -8,12 +8,19 @@
  * @module mixins/context-menu
  */
 
-import type { ContextMenuItem, ContextMenuOptions, MixinInstance } from './types';
+import type { ContextMenuInstance, ContextMenuItem, ContextMenuOptions } from './types';
 import { emit } from './utils';
 import { attachPopup, popupHost, type Popup } from './popup';
 import { uniqueId } from '../utils/dom';
 
-export function contextMenuMixin(element: HTMLElement, options: ContextMenuOptions = {}): MixinInstance {
+/**
+ * Add a context menu to an element. Returns an instance with
+ * `open(x, y, target?)`, `close()` and `isOpen()`.
+ *
+ * @param element - The element (or container of targets) the menu opens on.
+ * @param options - See {@link ContextMenuOptions}.
+ */
+export function contextMenuMixin(element: HTMLElement, options: ContextMenuOptions = {}): ContextMenuInstance {
   const controller = new AbortController();
   const { signal } = controller;
   let menu: HTMLElement | null = null;
@@ -165,7 +172,7 @@ export function contextMenuMixin(element: HTMLElement, options: ContextMenuOptio
   return {
     name: 'context-menu',
     element,
-    options: options as Record<string, unknown>,
+    options,
     open: (x: number, y: number, target: HTMLElement = element) => open(x, y, target),
     close: () => close(),
     isOpen: () => menu !== null,

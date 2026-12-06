@@ -9,4 +9,4 @@ import { Dialog, defineDialog, confirm } from '../dialog';
 defineDialog();
 
 export { Dialog, confirm };
-export type { ConfirmOptions } from '../dialog';
+export type { ConfirmOptions, DialogEvents } from '../dialog';

@@ -18,12 +18,16 @@ const MIRRORED = [
 function mirrorOf(textarea: HTMLTextAreaElement | HTMLInputElement): { mirror: HTMLDivElement; style: CSSStyleDeclaration } {
   const mirror = document.createElement('div');
   const style = getComputedStyle(textarea);
-  for (const prop of MIRRORED) (mirror.style as unknown as Record<string, string>)[prop] = style[prop];
+  for (const prop of MIRRORED) mirror.style[prop] = style[prop];
   Object.assign(mirror.style, { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', whiteSpace: textarea instanceof HTMLInputElement ? 'pre' : 'pre-wrap', wordWrap: 'break-word', overflow: 'hidden' });
   return { mirror, style };
 }
 
-/** Pixel position of a character index inside a textarea, relative to its padding box. */
+/**
+ * Pixel position of a character index inside a textarea, relative to its
+ * border box, ignoring scrolling.
+ * @returns `top` and `left` of the caret in px, and the line `height` in px.
+ */
 export function caretCoordinates(textarea: HTMLTextAreaElement | HTMLInputElement, index: number): { top: number; left: number; height: number } {
   const { mirror, style } = mirrorOf(textarea);
   mirror.textContent = textarea.value.slice(0, index);
@@ -44,6 +48,7 @@ export function caretCoordinates(textarea: HTMLTextAreaElement | HTMLInputElemen
 /**
  * The rectangles (one per visual line) covering the text from `from` to `to`
  * in a textarea, relative to its border box, ignoring scrolling.
+ * @returns One `{ top, left, width, height }` per line, in px. Empty for an empty range.
  */
 export function rangeRects(textarea: HTMLTextAreaElement | HTMLInputElement, from: number, to: number): Array<{ top: number; left: number; width: number; height: number }> {
   const start = Math.max(0, Math.min(from, to));
@@ -63,12 +68,20 @@ export function rangeRects(textarea: HTMLTextAreaElement | HTMLInputElement, fro
   return rects;
 }
 
+/**
+ * Draws remote carets (with name labels) and tinted selections over a
+ * textarea, in an `aria-hidden` layer added to its parent.
+ */
 export class CursorOverlay {
   private layer: HTMLDivElement;
   private cursors: RemoteCursor[] = [];
   private controller = new AbortController();
   private frame = 0;
 
+  /**
+   * @param textarea The textarea to draw over. Its parent gets
+   * `position: relative` if it is statically positioned.
+   */
   constructor(private textarea: HTMLTextAreaElement | HTMLInputElement) {
     const parent = textarea.parentElement ?? document.body;
     if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
@@ -83,6 +96,7 @@ export class CursorOverlay {
     window.addEventListener('resize', () => this.schedule(), { signal });
   }
 
+  /** Show these cursors (positions in the textarea's current value). Redraws on the next frame. */
   update(cursors: RemoteCursor[]): void {
     this.cursors = cursors;
     this.schedule();
@@ -130,6 +144,7 @@ export class CursorOverlay {
     }
   }
 
+  /** Remove the layer and its listeners. */
   destroy(): void {
     cancelAnimationFrame(this.frame);
     this.controller.abort();

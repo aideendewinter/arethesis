@@ -338,3 +338,112 @@ describe('HttpClient batching', () => {
     await expect(new HttpClient().batch([])).rejects.toThrow(/No batch endpoint/);
   });
 });
+
+describe('HttpClient regressions', () => {
+  it('does not offer loadMore when there is no cursor to send (regression)', async () => {
+    const { http, fetch, listViews } = client(() => ({ body: [{ id: 1 }, { id: 2 }] }));
+    http.defineEndpoint('l', { url: '/l', type: 'T', list: true });
+    listViews.setLoader((view, opts) => http.loadListView(view, opts));
+    const view = listViews.getOrCreate({ type: 'T', endpoint: 'l', pageSize: 2 });
+    await listViews.load(view);
+    expect(view.hasMore).toBe(false);
+    await listViews.loadMore(view);
+    expect(fetch.calls).toHaveLength(1);
+    await http.fetchEndpoint('l', { limit: 2 }, { viewId: view.id });
+    expect(view.hasMore).toBe(false);
+  });
+
+  it('reports a timeout while reading the body as a timeout and retries it (regression)', async () => {
+    const stalled = (init?: RequestInit) => new Response(new ReadableStream({
+      start(c) {
+        init?.signal?.addEventListener('abort', () => c.error(new DOMException('Aborted', 'AbortError')));
+      },
+    }), { headers: { 'Content-Type': 'application/json' } });
+    const seen: HttpError[] = [];
+    const fetch = vi.fn(async (_u: RequestInfo | URL, init?: RequestInit) => stalled(init)) as unknown as typeof globalThis.fetch;
+    const http = new HttpClient({ fetch, retry: { maxAttempts: 2, baseDelay: 1, jitter: 0 } });
+    http.onError(e => seen.push(e));
+    const err = await http.request<never>({ url: '/slow', timeout: 5 }).catch((e: HttpError) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect(err.kind).toBe('timeout');
+    expect(err.status).toBe(408);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(seen.map(e => e.kind)).toEqual(['timeout', 'timeout']);
+
+    const c = new AbortController();
+    const p = http.request({ url: '/slow', signal: c.signal, timeout: 0 });
+    await new Promise(r => setTimeout(r, 5));
+    c.abort();
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('does not share in-flight GETs that differ in headers, auth or response type (regression)', async () => {
+    const { http, fetch } = client(() => ({ body: { n: 1 }, delay: 5 }));
+    const lang = () => 'nl';
+    const [a, b, c, d, e, f] = await Promise.all([
+      http.request({ url: '/x' }),
+      http.request({ url: '/x', headers: { 'Accept-Language': 'nl' } }),
+      http.request({ url: '/x', auth: false }),
+      http.request<string>({ url: '/x', responseType: 'text' }),
+      http.request({ url: '/x', headers: { 'Accept-Language': lang } }),
+      http.request({ url: '/x', headers: { 'Accept-Language': lang } }),
+    ]);
+    expect(fetch.calls).toHaveLength(5);
+    expect(a).toEqual(b);
+    expect(c).toEqual({ n: 1 });
+    expect(d).toBe('{"n":1}');
+    expect(e).toBe(f);
+  });
+
+  it('reports failed batched operations to onError and honors abort signals (regression)', async () => {
+    const { http, fetch } = client((_u, init) => {
+      const { operations } = JSON.parse(String(init.body)) as { operations: Array<{ id: string; url: string }> };
+      return { body: operations.map(o => (o.url.endsWith('/9') ? { id: o.id, status: 404 } : { id: o.id, status: 200, body: { id: o.url.split('/').pop() } })) };
+    }, { batch: { url: '/batch', window: 5 } });
+    http.defineEndpoint('get', { url: '/t/:id', type: 'T', batch: true });
+    const errors: HttpError[] = [];
+    http.onError(e => errors.push(e));
+    const c = new AbortController();
+    const cancelled = http.fetchEndpoint('get', { id: 2 }, { signal: c.signal });
+    const failed = http.fetchEndpoint('get', { id: 9 }).catch((e: HttpError) => e);
+    const ok = http.fetchEndpoint('get', { id: 1 });
+    c.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await failed as HttpError).status).toBe(404);
+    expect((await ok).ids).toEqual(['1']);
+    expect(fetch.calls).toHaveLength(1);
+    expect(JSON.parse(String(fetch.calls[0].init.body)).operations.map((o: { url: string }) => o.url)).toEqual(['/t/9', '/t/1']);
+    expect(errors.map(e => e.status)).toEqual([404]);
+
+    const pre = new AbortController();
+    pre.abort();
+    await expect(http.fetchEndpoint('get', { id: 3 }, { signal: pre.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it('honors Retry-After given as an HTTP date (regression)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    let n = 0;
+    const { http, fetch } = client(() => (++n === 1 ? { status: 503, headers: { 'Retry-After': 'Thu, 01 Jan 2026 00:00:02 GMT' } } : { body: { ok: true } }));
+    const p = http.request({ url: '/x' });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetch.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toEqual({ ok: true });
+    expect(fetch.calls).toHaveLength(2);
+  });
+});
+
+describe('HttpClient batching of raw bodies', () => {
+  it('sends batch endpoint calls with a FormData body directly instead of inside the JSON batch (regression)', async () => {
+    const { http, fetch } = client(() => ({ body: { id: 1 } }), { batch: { url: '/batch', window: 5 } });
+    http.defineEndpoint('upload', { url: '/files', method: 'POST', type: 'File', batch: true });
+    const form = new FormData();
+    await http.fetchEndpoint('upload', {}, { body: form });
+    expect(fetch.calls).toHaveLength(1);
+    expect(new URL(fetch.calls[0].url).pathname).toBe('/api/files');
+    expect(fetch.calls[0].init.body).toBe(form);
+  });
+});

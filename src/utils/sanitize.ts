@@ -10,10 +10,11 @@
 
 import { sanitizeUrl } from './url';
 
+/** Options for {@link sanitizeHtml}. Each one replaces its default list; it doesn't add to it. */
 export interface SanitizeOptions {
-  /** Allowed tag names (lowercase). */
+  /** Allowed tag names (lowercase). Other tags are unwrapped: their content stays. @default a list of text, list, table and inline formatting tags */
   allowedTags?: Iterable<string>;
-  /** Allowed attributes per tag; `'*'` applies to every tag. */
+  /** Allowed attributes per tag; `'*'` applies to every tag. `on…` attributes are always removed. @default `class`, `title`, `lang`, `dir` everywhere, plus link, image and table-cell attributes */
   allowedAttributes?: Record<string, string[]>;
 }
 
@@ -39,7 +40,13 @@ const DROP_WITH_CONTENT = new Set([
   'form', 'input', 'button', 'textarea', 'select', 'link', 'meta', 'base', 'frame', 'frameset',
 ]);
 
-/** Return sanitized HTML. */
+/**
+ * Return sanitized HTML: only allowed tags and attributes survive, `href` and
+ * `src` go through {@link sanitizeUrl}, comments are removed, and
+ * `target="_blank"` links get `rel="noopener noreferrer"`. Scripts, styles,
+ * iframes, SVG, MathML and form controls are removed with their content.
+ * `null` and `undefined` give `''`.
+ */
 export function sanitizeHtml(html: unknown, options: SanitizeOptions = {}): string {
   if (html === null || html === undefined) return '';
   const tags = new Set(options.allowedTags ?? DEFAULT_TAGS);
@@ -96,7 +103,7 @@ function cleanAttributes(el: Element, tag: string, attrs: Record<string, string[
   }
 }
 
-/** Plain text of an HTML string. */
+/** Plain text of an HTML string (its `textContent`, parsed inertly). `null` and `undefined` give `''`. */
 export function htmlToText(html: unknown): string {
   if (html === null || html === undefined) return '';
   const doc = new DOMParser().parseFromString(String(html), 'text/html');

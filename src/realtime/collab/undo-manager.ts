@@ -21,6 +21,7 @@
 
 import { TextOperation } from '../ot/text-operation';
 
+/** Options for `UndoManager`. */
 export interface UndoManagerOptions {
   /** Edits less than this many ms apart are grouped into one step. @default 800 */
   groupInterval?: number;
@@ -49,6 +50,7 @@ function kindOf(op: TextOperation): Entry['kind'] {
   return 'other';
 }
 
+/** Per-user undo and redo history for a shared document. */
 export class UndoManager {
   private undoStack: Entry[] = [];
   private redoStack: Entry[] = [];
@@ -57,15 +59,18 @@ export class UndoManager {
   /** Set by `break()`: the next edit starts a new step. */
   private sealed = true;
 
+  /** Create an empty history. */
   constructor(options: UndoManagerOptions = {}) {
     this.groupInterval = options.groupInterval ?? 800;
     this.limit = options.limit ?? 200;
   }
 
+  /** Whether there is a step to undo. */
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }
 
+  /** Whether there is a step to redo. */
   get canRedo(): boolean {
     return this.redoStack.length > 0;
   }
@@ -139,6 +144,7 @@ export class UndoManager {
     return entry.op;
   }
 
+  /** Forget every step (for example after the whole document was replaced). */
   clear(): void {
     this.undoStack = [];
     this.redoStack = [];

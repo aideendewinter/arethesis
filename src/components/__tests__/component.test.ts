@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { Arethesis } from '../../core/arethesis';
 import { Component } from '../component';
 import { defineComponent } from '../decorators';
 import { templateLoader } from '../template-loader';
 import { HttpError } from '../../http/http-error';
 import type { StoredObject, ListView } from '../../data/types';
+import type { MixinInstance, TooltipInstance, ListboxInstance } from '../../mixins/types';
+import type { JsonObject } from '../../utils/values';
 import { flush, mockFetch, type RouteHandler } from '../../../test/helpers';
 import { MockIntersectionObserver } from '../../../test/intersection';
 
@@ -180,6 +182,27 @@ describe('Component: objects', () => {
     await flush();
     expect(ssr.querySelector('em')).not.toBeNull();
     expect(ssr.querySelector('h2')!.textContent).toBe('Island');
+  });
+
+  it('keeps server-rendered content while a hydrated island fetches its object (regression)', async () => {
+    let release!: () => void;
+    const { app: a } = app(() => new Promise(r => (release = () => r({ body: { id: 9, name: 'Fetched' } }))));
+    a.defineType({ name: 'Person', endpoint: 'getPerson' });
+    a.defineEndpoint('getPerson', { url: '/people/:id', type: 'Person' });
+    const { tag } = component(CARD, { fields: { name: {} } });
+    const ssr = document.createElement(tag);
+    ssr.setAttribute('data-hydrate', '');
+    ssr.setAttribute('data-source', 'Person:9');
+    ssr.innerHTML = '<h2 data-bind="name">Server text</h2><em>kept</em>';
+    document.body.appendChild(ssr);
+    await flush();
+    expect(ssr.dataset.state).toBe('loading');
+    expect(ssr.querySelector('.loading')).toBeNull();
+    expect(ssr.querySelector('h2')!.textContent).toBe('Server text');
+    release();
+    await flush(5);
+    expect(ssr.querySelector('em')).not.toBeNull();
+    expect(ssr.querySelector('h2')!.textContent).toBe('Fetched');
   });
 
   it('renders loading and error templates around fetchData and keeps the binding', async () => {
@@ -406,12 +429,28 @@ describe('Component: misc', () => {
     const el = await mount<Component & { useMixin: Component['useMixin'] }>(tag);
     const handler = vi.fn();
     (el as unknown as { listen(t: EventTarget, type: string, h: () => void): void }).listen(window, 'resize', handler);
-    const instance = (el as unknown as { useMixin(n: string, o?: object, e?: HTMLElement): unknown }).useMixin('tooltip', {}, el.querySelector('.t')!);
+    const instance = (el as unknown as { useMixin(n: string, o?: object, e?: HTMLElement): MixinInstance | null }).useMixin('tooltip', {}, el.querySelector('.t')!);
     expect(instance).not.toBeNull();
     el.remove();
     window.dispatchEvent(new Event('resize'));
     expect(handler).not.toHaveBeenCalled();
     expect(el.querySelector('.t')!.getAttribute('title')).toBe('hi'); // tooltip restored the title
+  });
+
+  it('types useMixin by name, and falls back for other names', () => {
+    // Type-level checks: tsc verifies them, so the method is never called.
+    class Typed extends Component {
+      checks(el: HTMLElement, someName: string): void {
+        expectTypeOf(this.useMixin('tooltip', { content: 'x' })).toEqualTypeOf<TooltipInstance | null>();
+        expectTypeOf(this.useMixin('tooltip')).toEqualTypeOf<TooltipInstance | null>();
+        expectTypeOf(this.useMixin('listbox', { options: ['a'] }, el)).toEqualTypeOf<ListboxInstance | null>();
+        expectTypeOf(this.useMixin(someName, { a: 1 })).toEqualTypeOf<MixinInstance<{ a: number }> | null>();
+        expectTypeOf(this.useMixin('not-in-the-map')).toEqualTypeOf<MixinInstance<JsonObject> | null>();
+        // @ts-expect-error: not a tooltip option
+        this.useMixin('tooltip', { nope: true });
+      }
+    }
+    expect(typeof Typed.prototype.checks).toBe('function');
   });
 
   it('renders components without templates', async () => {

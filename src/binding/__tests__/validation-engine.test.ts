@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ValidationEngine } from '../validation-engine';
+import type { RuleParams } from '../types';
+import type { DataRecord, DataValue } from '../../utils/values';
 
 const engine = new ValidationEngine();
-const check = (type: string, value: unknown, params?: Record<string, unknown>, data: Record<string, unknown> = {}) =>
+const check = (type: string, value: DataValue, params?: RuleParams, data: DataRecord = {}) =>
   engine.validateFieldSync('f', value, { rules: [{ type, params }] }, data);
 
 describe('ValidationEngine built-ins', () => {
@@ -115,5 +117,33 @@ describe('ValidationEngine', () => {
     expect(result.errors.map(err => `${err.field}:${err.message}`)).toEqual(['a:Obligatoire', 'c:Obligatoire']);
     expect(e.hasValidator('required')).toBe(true);
     e.setMessage('nope', 'x');
+  });
+});
+
+describe('ValidationEngine results (regressions)', () => {
+  it("treats an empty string as valid, like setCustomValidity('')", async () => {
+    const e = new ValidationEngine();
+    e.registerValidator('blank', () => '');
+    expect(e.validateFieldSync('f', 'x', { rules: [{ type: 'blank' }] })).toBeNull();
+    expect(await e.validateField('f', 'x', { rules: [{ type: 'blank' }] })).toBeNull();
+  });
+
+  it('falls back to the default message when a failing result has an empty message', () => {
+    const e = new ValidationEngine();
+    e.registerValidator('nope', () => ({ valid: false, message: '' }), { message: 'Nope' });
+    expect(e.validateFieldSync('f', 'x', { rules: [{ type: 'nope' }] })?.message).toBe('Nope');
+  });
+
+  it('can report async rules as pending instead of warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const e = new ValidationEngine();
+    e.registerValidator('later', async () => false);
+    const config = { rules: [{ type: 'required' }, { type: 'later' }] };
+    expect(e.validateFieldSync('f', '', config, {}, { async: 'pending' })?.rule).toBe('required');
+    expect(e.validateFieldSync('f', 'x', config, {}, { async: 'pending' })).toEqual({ field: 'f', rule: 'later', message: '', pending: true });
+    expect(e.validateFieldSync('f', 'x', config, {}, { async: 'skip' })).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    expect(e.validateFieldSync('f', 'x', config)).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

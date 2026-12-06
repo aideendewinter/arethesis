@@ -9,18 +9,37 @@
  * @module kit/sheet/model
  */
 
-import { evaluate, FormulaError, parse, references, type CellValue, type Node } from './formula';
+import { evaluate, FormulaError, parse, references, type CellValue, type FormulaNode } from './formula';
 
+/**
+ * The spreadsheet engine behind `<a-sheet>`, usable on its own: raw cell
+ * contents in, computed values out.
+ *
+ * ```ts
+ * const model = new SheetModel(10, 4);
+ * model.set({ A1: '2', A2: '3', A3: '=A1*A2' });
+ * model.getValue('A3'); // 6
+ * ```
+ */
 export class SheetModel {
   private raw = new Map<string, string>();
   private values = new Map<string, CellValue>();
-  private asts = new Map<string, Node | FormulaError>();
+  private asts = new Map<string, FormulaNode | FormulaError>();
   /** cell → the cells it reads */
   private deps = new Map<string, Set<string>>();
   /** cell → the cells that read it */
   private readers = new Map<string, Set<string>>();
 
-  constructor(readonly rows: number, readonly cols: number) {}
+  /**
+   * @param rows - Number of rows. References past it are `#REF!`.
+   * @param cols - Number of columns. References past it are `#REF!`.
+   */
+  constructor(
+    /** Number of rows. */
+    readonly rows: number,
+    /** Number of columns. */
+    readonly cols: number,
+  ) {}
 
   /** What was typed into a cell ('' if empty). */
   getRaw(addr: string): string {
@@ -50,7 +69,7 @@ export class SheetModel {
     return this.recalculate(touched);
   }
 
-  private parsed(addr: string): Node | FormulaError | null {
+  private parsed(addr: string): FormulaNode | FormulaError | null {
     const raw = this.getRaw(addr);
     if (!raw.startsWith('=')) return null;
     let ast = this.asts.get(addr);

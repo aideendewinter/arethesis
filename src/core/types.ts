@@ -10,6 +10,7 @@ import type { TypeConfig } from '../data/types';
 import type { AzurePubSubConfig, SSEConfig, WebSocketConfig } from '../realtime/types';
 import type { PluginRef } from '../plugins/types';
 
+/** Options for `Arethesis.init()`. Every field is optional. */
 export interface ArethesisConfig {
   /** HTTP client: `baseUrl`, headers, retries, timeouts, interceptors, batching. */
   http?: HttpConfig;
@@ -24,7 +25,10 @@ export interface ArethesisConfig {
   /** Azure Web PubSub. */
   azurePubSub?: AzurePubSubConfig;
   /** Override built-in validation messages, e.g. for translation. */
-  validation?: { messages?: Record<string, string> };
+  validation?: {
+    /** Messages by validator name, e.g. `{ required: 'Pflichtfeld' }`. `{param}` placeholders are filled in. */
+    messages?: Record<string, string>;
+  };
   /** Plugins to install (objects, built-in names, or `{ plugin, options }`). */
   plugins?: PluginRef[];
   /** Types to register (same as calling `defineType`). */
@@ -37,5 +41,10 @@ export interface ArethesisConfig {
    * Apply `data-mixin` declarations in the document, and keep applying them to
    * elements added later. @default true
    */
-  mixins?: boolean | { root?: Element | Document; observe?: boolean };
+  mixins?: boolean | {
+    /** Where to look for `data-mixin` elements. @default document */
+    root?: Element | Document;
+    /** Keep watching for added elements. `false` applies mixins once. @default true */
+    observe?: boolean;
+  };
 }

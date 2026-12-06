@@ -5,7 +5,14 @@
  * @internal
  */
 
-/** Dispatch a bubbling, cancelable CustomEvent. Returns false if a listener called preventDefault. */
+import type { MixinEventMap } from './types';
+
+/**
+ * Dispatch a bubbling, cancelable CustomEvent. Returns false if a listener called preventDefault.
+ * For a built-in mixin event, the detail must match {@link MixinEventMap}.
+ */
+export function emit<K extends keyof MixinEventMap>(element: Element, name: K, detail: MixinEventMap[K]['detail']): boolean;
+export function emit<T, K extends string = string>(element: Element, name: K extends keyof MixinEventMap ? never : K, detail: T): boolean;
 export function emit<T>(element: Element, name: string, detail: T): boolean {
   return element.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, cancelable: true }));
 }
@@ -34,11 +41,18 @@ export function announce(message: string): void {
   }, 30);
 }
 
+/** A side of an anchor to place floating UI on. */
 export type Placement = 'top' | 'bottom' | 'left' | 'right';
 
 /**
  * Position a fixed element next to an anchor rect, flipping to the opposite
  * side when it would leave the viewport, and clamping into view.
+ *
+ * @param floating - The element to place; its `position` becomes `fixed`.
+ * @param anchor - The rect to place it next to, in viewport coordinates.
+ * @param placement - The preferred side.
+ * @param gap - Distance from the anchor, in px.
+ * @returns The side it was placed on (also written to `data-placement`).
  */
 export function placeFloating(floating: HTMLElement, anchor: DOMRect, placement: Placement, gap = 8): Placement {
   floating.style.position = 'fixed';

@@ -13,6 +13,7 @@
  * @module realtime/ot/text-operation
  */
 
+/** One component of a `TextOperation`: retain (positive number), insert (string) or delete (negative number). */
 export type OpComponent = number | string;
 
 const isRetain = (c: OpComponent): c is number => typeof c === 'number' && c > 0;
@@ -25,6 +26,15 @@ function kind(c: OpComponent | undefined): 'retain' | 'insert' | 'delete' | 'non
   return c > 0 ? 'retain' : 'delete';
 }
 
+/**
+ * An edit to a plain-text document, built by chaining `retain`, `insert` and
+ * `delete` from the start of the document to its end.
+ *
+ * ```ts
+ * const op = new TextOperation().retain(6).insert('dear ').retain(5); // on 'Hello world'
+ * op.apply('Hello world'); // 'Hello dear world'
+ * ```
+ */
 export class TextOperation {
   /** Components; adjacent components of the same kind are always merged. */
   readonly ops: OpComponent[] = [];
@@ -314,15 +324,21 @@ export class TextOperation {
       .retain(before.length - endBefore);
   }
 
+  /** Whether both operations have the same components and lengths. */
   equals(other: TextOperation): boolean {
     return this.baseLength === other.baseLength && this.targetLength === other.targetLength &&
       this.ops.length === other.ops.length && this.ops.every((op, i) => op === other.ops[i]);
   }
 
+  /** The components, for sending over the wire. */
   toJSON(): OpComponent[] {
     return [...this.ops];
   }
 
+  /**
+   * Build an operation from its JSON components. Throws on anything that isn't
+   * a string or an integer.
+   */
   static fromJSON(ops: unknown): TextOperation {
     if (!Array.isArray(ops)) throw new Error('Invalid operation');
     const op = new TextOperation();
@@ -336,6 +352,7 @@ export class TextOperation {
     return op;
   }
 
+  /** Readable form for debugging, such as `retain 6, insert "dear ", retain 5`. */
   toString(): string {
     return this.ops.map(op => (isRetain(op) ? `retain ${op}` : isInsert(op) ? `insert ${JSON.stringify(op)}` : `delete ${-op}`)).join(', ');
   }

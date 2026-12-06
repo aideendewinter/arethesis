@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePrefs as define, type Prefs, type PrefsOptions } from '../prefs';
 import { safeStorage, watchStorage } from '../storage';
+import type { JsonObject } from '../values';
 
 const defaults = { fontSize: 18, hints: true, voice: '', tags: [] as string[], layout: { columns: 1 } };
 
@@ -11,7 +12,7 @@ function otherTab(key: string, value: string | null): void {
 }
 
 const made: Array<Prefs<never>> = [];
-function definePrefs<D extends Record<string, unknown>>(options: PrefsOptions<D>): Prefs<D> {
+function definePrefs<D extends object>(options: PrefsOptions<D>): Prefs<D> {
   const prefs = define(options);
   made.push(prefs as unknown as Prefs<never>);
   return prefs;
@@ -64,7 +65,7 @@ describe('definePrefs', () => {
 
   it('migrates older data once, and saves it', () => {
     localStorage.setItem('p', JSON.stringify({ v: 1, data: { size: 22 } }));
-    const migrate = vi.fn((old: Record<string, unknown>, from: number) => (from < 2 ? { fontSize: old.size } : old));
+    const migrate = vi.fn((old: JsonObject, from: number) => (from < 2 ? { fontSize: old.size } : old));
     const prefs = definePrefs({ key: 'p', version: 2, defaults, migrate });
     expect(prefs.get('fontSize')).toBe(22);
     expect(migrate).toHaveBeenCalledWith({ size: 22 }, 1);

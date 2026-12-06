@@ -41,12 +41,16 @@ import { highlightLine, START_STATE, type LineState } from './markdown/highlight
 import { markdownOutline, renderMarkdown, type OutlineEntry } from './markdown/render';
 import { uniqueId } from '../utils/dom';
 
+/** Source and preview side by side (`split`), the source only (`write`), or the preview only (`preview`). */
 export type MarkdownLayout = 'split' | 'write' | 'preview';
 
 /** A highlighted range, e.g. a comment. */
 export interface MarkdownMark {
+  /** Your id for the mark. */
   id: string;
+  /** Start offset in the source (UTF-16 code units). */
   from: number;
+  /** End offset (exclusive). Marks with `to < from` are dropped. */
   to: number;
   /** CSS color (hex, rgb() or hsl()). */
   color?: string;
@@ -54,9 +58,10 @@ export interface MarkdownMark {
   active?: boolean;
 }
 
-type Command = 'bold' | 'italic' | 'strike' | 'code' | 'heading' | 'quote' | 'bullet' | 'numbered' | 'task' | 'link' | 'codeblock';
+/** A formatting command for `MarkdownEditor.format()`: one of the toolbar's buttons. */
+export type MarkdownCommand = 'bold' | 'italic' | 'strike' | 'code' | 'heading' | 'quote' | 'bullet' | 'numbered' | 'task' | 'link' | 'codeblock';
 
-const COMMANDS: Array<{ id: Command; label: string; icon: string; shortcut?: string } | '|'> = [
+const COMMANDS: Array<{ id: MarkdownCommand; label: string; icon: string; shortcut?: string } | '|'> = [
   { id: 'bold', label: 'Bold', icon: '<b>B</b>', shortcut: 'b' },
   { id: 'italic', label: 'Italic', icon: '<i>I</i>', shortcut: 'i' },
   { id: 'strike', label: 'Strikethrough', icon: '<s>S</s>' },
@@ -77,6 +82,17 @@ const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'
 const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform);
 const mod = isMac ? '⌘' : 'Ctrl+';
 
+/** The events `<a-markdown-editor>` fires, by name, with their `detail`. */
+export interface MarkdownEditorEvents {
+  /** The selection or caret moved. */
+  'markdown:selection': { from: number; to: number };
+  /** The headings changed (and once on connect). */
+  'markdown:outline': OutlineEntry[];
+  /** The layout was applied, on connect and on every change. */
+  'markdown:layout': { layout: MarkdownLayout };
+}
+
+/** `<a-markdown-editor>`: a Markdown editor around a plain `<textarea>`. */
 export class MarkdownEditor extends Component {
   #textarea: HTMLTextAreaElement | null = null;
   #source!: HTMLElement;
@@ -103,10 +119,12 @@ export class MarkdownEditor extends Component {
   #outlineKey = '';
   #built = false;
 
+  /** Changing `layout` switches the view. */
   static get observedAttributes(): string[] {
     return ['layout'];
   }
 
+  /** Applies a new `layout`. */
   attributeChangedCallback(name: string): void {
     if (name === 'layout' && this.#built) this.#applyLayout();
   }
@@ -116,15 +134,18 @@ export class MarkdownEditor extends Component {
     return this.#textarea;
   }
 
+  /** The textarea's text (`''` without one). */
   get value(): string {
     return this.#textarea?.value ?? '';
   }
 
+  /** The `layout` attribute: anything other than `write` or `preview` is `split`. */
   get layout(): MarkdownLayout {
     const l = this.getAttribute('layout');
     return l === 'write' || l === 'preview' ? l : 'split';
   }
 
+  /** Switch the view (sets the `layout` attribute). */
   set layout(layout: MarkdownLayout) {
     this.setAttribute('layout', layout);
   }
@@ -139,6 +160,7 @@ export class MarkdownEditor extends Component {
     return this.#marks;
   }
 
+  /** Replace the marks; they're redrawn on the next frame. */
   set annotations(marks: MarkdownMark[]) {
     this.#marks = marks.filter(m => m.to >= m.from);
     this.#schedule();
@@ -380,7 +402,7 @@ export class MarkdownEditor extends Component {
     const key = JSON.stringify(outline.map(o => [o.level, o.text, o.line]));
     if (key === this.#outlineKey) return;
     this.#outlineKey = key;
-    this.emit('markdown:outline', outline);
+    this.emit<MarkdownEditorEvents['markdown:outline']>('markdown:outline', outline);
   }
 
   #applyLayout(): void {
@@ -392,7 +414,7 @@ export class MarkdownEditor extends Component {
     this.#preview.hidden = layout === 'write';
     if (layout !== 'write') this.#queuePreview();
     this.#schedule();
-    this.emit('markdown:layout', { layout });
+    this.emit<MarkdownEditorEvents['markdown:layout']>('markdown:layout', { layout });
   }
 
   /** Keep the preview at the heading or paragraph that is at the top of the source. */
@@ -439,7 +461,7 @@ export class MarkdownEditor extends Component {
   #onSelection(): void {
     const ta = this.#textarea!;
     this.#schedule();
-    this.emit('markdown:selection', { from: Math.min(ta.selectionStart, ta.selectionEnd), to: Math.max(ta.selectionStart, ta.selectionEnd) });
+    this.emit<MarkdownEditorEvents['markdown:selection']>('markdown:selection', { from: Math.min(ta.selectionStart, ta.selectionEnd), to: Math.max(ta.selectionStart, ta.selectionEnd) });
   }
 
   /** Replace `from`–`to` with `text` as a user edit (it fires `input`), then select `select`. */
@@ -455,15 +477,15 @@ export class MarkdownEditor extends Component {
 
   /** Undo your last edit. */
   undo(): boolean {
-    return this.#applyHistory(this.#history.undo(this.value));
+    return this.#applyHistory(this.#history.undo(this.value), 'historyUndo');
   }
 
   /** Redo your last undone edit. */
   redo(): boolean {
-    return this.#applyHistory(this.#history.redo(this.value));
+    return this.#applyHistory(this.#history.redo(this.value), 'historyRedo');
   }
 
-  #applyHistory(op: TextOperation | null): boolean {
+  #applyHistory(op: TextOperation | null, inputType: 'historyUndo' | 'historyRedo'): boolean {
     const ta = this.#textarea;
     if (!op || !ta || ta.readOnly) return false;
     const before = this.value;
@@ -482,7 +504,7 @@ export class MarkdownEditor extends Component {
       ta.setRangeText(after.slice(start, endA), start, endB, 'end');
       const caret = caretAfter(op);
       ta.setSelectionRange(caret, caret);
-      ta.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'historyUndo' }));
+      ta.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
     } finally {
       this.#applyingHistory = false;
     }
@@ -557,8 +579,12 @@ export class MarkdownEditor extends Component {
     return { start, end, text: value.slice(start, end) };
   }
 
-  /** Apply a toolbar command to the selection. */
-  format(command: Command): void {
+  /**
+   * Apply a toolbar command to the selection: `bold`, `italic`, `strike`,
+   * `code`, `heading`, `quote`, `bullet`, `numbered`, `task`, `link` or
+   * `codeblock`. Inline commands toggle off if the selection is already wrapped.
+   */
+  format(command: MarkdownCommand): void {
     const ta = this.#textarea;
     if (!ta || ta.readOnly) return;
     const value = this.value;
@@ -620,7 +646,7 @@ export class MarkdownEditor extends Component {
     this.listen(this.#toolbar, 'click', (e: Event) => {
       const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
       if (!button) return;
-      if (button.dataset.command) this.format(button.dataset.command as Command);
+      if (button.dataset.command) this.format(button.dataset.command as MarkdownCommand);
       else if (button.dataset.layout) this.layout = button.dataset.layout as MarkdownLayout;
       else if (button.hasAttribute('data-find')) this.openFind();
     });
@@ -678,6 +704,7 @@ export class MarkdownEditor extends Component {
     });
   }
 
+  /** Show the find bar, filled with the selected text if it's on one line, and focus it. */
   openFind(): void {
     const ta = this.#textarea;
     this.#find.hidden = false;
@@ -689,6 +716,7 @@ export class MarkdownEditor extends Component {
     this.#search(true);
   }
 
+  /** Hide the find bar and return focus to the textarea. */
   closeFind(): void {
     this.#find.hidden = true;
     this.#matches = [];
@@ -738,6 +766,7 @@ export class MarkdownEditor extends Component {
     this.revealOffset(m.from, false);
   }
 
+  /** Replace the current match with the replacement text, and move to the next match. */
   replaceCurrent(): void {
     const m = this.#matches[this.#current];
     if (!m) return;

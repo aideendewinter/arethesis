@@ -25,7 +25,7 @@
  * `kanban:moved` and `kanban:move-error` (`{ id, from, to, error }`),
  * `kanban:create`, `kanban:delete` and `kanban:error` (`{ action, error }`).
  *
- * @module components/kanban
+ * @module kit/kanban
  */
 
 import { Component } from '../components/component';
@@ -34,38 +34,110 @@ import { getRuntime } from '../components/runtime';
 import type { BindConfig } from '../binding/types';
 import type { ListView, ListViewConfig, StoredObject } from '../data/types';
 import type { ContextMenuItem } from '../mixins/types';
-import type { HttpMethod } from '../http/types';
+import type { HttpMethod, ResponseData } from '../http/types';
+import type { DataRecord } from '../utils/values';
 import { mixinRegistry } from '../mixins/registry';
 import { sortableMixin } from '../mixins/sortable';
 import { contextMenuMixin } from '../mixins/context-menu';
 import { announce } from '../mixins/utils';
-import { cssEscape } from '../utils/dom';
+import { cssEscape, uniqueId } from '../utils/dom';
+import { toError } from '../utils/errors';
 
+/** One column of an `<a-kanban>`. */
 export interface KanbanColumn {
   /** The `groupBy` field's value for cards in this column. */
   value: string;
+  /** The column heading, and the name used in "Move to …" and announcements. */
   label: string;
   /** A work-in-progress limit: the count shows "3 / 5", and the column gets `data-over-limit` past it. */
   limit?: number;
 }
 
-type Request<A extends unknown[], R> = { endpoint: string; method?: HttpMethod } | ((...args: A) => Promise<R>);
+/** A registered endpoint to call, and optionally the HTTP method to use instead of its own. */
+export interface KanbanEndpoint {
+  /** Name of a registered endpoint. Its URL's `:id` is filled with the card id. */
+  endpoint: string;
+  /** HTTP method. @default the endpoint's method, else PATCH, POST or DELETE */
+  method?: HttpMethod;
+}
 
-export interface KanbanConfig<T extends Record<string, unknown> = Record<string, unknown>> {
+/** How moves are saved: an endpoint (`PATCH` to `:id` with the changes), or a function. */
+export type KanbanSaveRequest<T extends object = DataRecord> = KanbanEndpoint | ((id: string, changes: Partial<T>) => Promise<T | void>);
+/** How cards are created: an endpoint (`POST` with the fields), or a function resolving to the created object. */
+export type KanbanCreateRequest<T extends object = DataRecord> = KanbanEndpoint | ((data: Partial<T>) => Promise<T>);
+/** How cards are deleted: an endpoint (`DELETE` to `:id`), or a function. What it resolves to is ignored. */
+export type KanbanRemoveRequest = KanbanEndpoint | ((id: string) => Promise<ResponseData | void>);
+
+/** Detail of `kanban:move` (cancelable, before the move). */
+export interface KanbanMoveDetail {
+  id: string;
+  /** The column it's in. */
+  from: string;
+  /** The column it's moving to. */
+  to: string;
+  /** Its index in the new column (`Infinity` for the end). */
+  index: number;
+}
+
+/** Detail of `kanban:moved`. */
+export interface KanbanMovedDetail {
+  id: string;
+  from: string;
+  to: string;
+}
+
+/** Detail of `kanban:move-error`. The card is back in `from`. */
+export interface KanbanMoveErrorDetail extends KanbanMovedDetail {
+  error: Error;
+}
+
+/** Detail of `kanban:create`. */
+export interface KanbanCreateDetail {
+  /** The new card's id, or null if the response had none. */
+  id: string | null;
+  /** The created object, as the server returned it. */
+  data: DataRecord;
+}
+
+/** Detail of `kanban:delete`. */
+export interface KanbanDeleteDetail {
+  id: string;
+}
+
+/** Detail of `kanban:error`. */
+export interface KanbanErrorDetail {
+  /** What failed. */
+  action: 'load' | 'create' | 'delete';
+  /** The card, for deletes. */
+  id?: string;
+  error: Error;
+}
+
+/** Detail of `kanban:action`: one of your `menu` items was chosen for a card. */
+export interface KanbanActionDetail {
+  id: string;
+  action: string;
+}
+
+/** What `Kanban.configure()` takes. `T` is the card objects' data. */
+export interface KanbanConfig<T extends object = DataRecord> {
   /** The type of the cards. */
   type: string;
   /** Loaded to fill the store. Leave it out if the cards are already there. */
   list?: ListView | ListViewConfig;
   /** The field that says which column a card is in. */
   groupBy: string;
+  /** The columns, in order. Cards whose `groupBy` value matches no column aren't shown. */
   columns: KanbanColumn[];
   /** The field cards are sorted by within a column. @default 'order' */
   orderField?: string;
   /** Only show cards that pass. */
   filter?: (data: T) => boolean;
+  /** How each card looks. */
   card?: {
     /** The card's inner HTML (bound with `fields`). @default a title */
     html?: string;
+    /** Field bindings for `html`. @default `{ title: {} }` */
     fields?: BindConfig['fields'];
     /** The card's accessible name. @default its `title` field */
     label?: (data: T) => string;
@@ -73,14 +145,15 @@ export interface KanbanConfig<T extends Record<string, unknown> = Record<string,
     render?: (element: HTMLElement, obj: StoredObject<T>) => void;
   };
   /** Persist moves: an endpoint gets `PATCH /…/:id` with the changed fields. */
-  save?: Request<[id: string, changes: Partial<T>], T | void>;
+  save?: KanbanSaveRequest<T>;
   /** Enables adding cards; the new card's fields come from `defaults` and the title typed. */
-  create?: Request<[data: Partial<T>], T>;
+  create?: KanbanCreateRequest<T>;
   /** Field the typed text goes into when adding a card. @default 'title' */
   titleField?: string;
+  /** Fields every new card starts with (before the typed title and its column and order). */
   defaults?: Partial<T>;
   /** Enables deleting cards, from the menu or the Delete key. */
-  remove?: Request<[id: string], unknown>;
+  remove?: KanbanRemoveRequest;
   /** Asked before a delete; return false to keep the card (for example, `confirm()` from `arethesis/components/dialog`). */
   beforeDelete?: (data: T) => boolean | Promise<boolean>;
   /** Extra items for each card's menu, reported in `kanban:action` (`{ id, action }`). */
@@ -89,16 +162,24 @@ export interface KanbanConfig<T extends Record<string, unknown> = Record<string,
 
 const DEFAULT_CARD = '<p class="ar-kanban__title" data-bind="title"></p>';
 
+/**
+ * `<a-kanban>`: a board of store objects grouped into columns, with drag and
+ * keyboard moves, optional create and delete, and optimistic saves. Call
+ * `configure()` to set it up.
+ */
 export class Kanban extends Component {
-  #config: KanbanConfig | null = null;
+  #config: KanbanConfig<DataRecord> | null = null;
   #cards = new Map<string, HTMLElement>();
   #scheduled = false;
   #unsubscribe: Array<() => void> = [];
   #started = false;
+  /** Names this board's heading ids and drag group when the element has no `id`. */
+  #uid = uniqueId('ar-kanban');
 
   /** Set up the board. */
-  configure<T extends Record<string, unknown>>(config: KanbanConfig<T>): void {
-    this.#config = config as unknown as KanbanConfig;
+  configure<T extends object = DataRecord>(config: KanbanConfig<T>): void {
+    // Cards are read from the store as records; `T` only types your callbacks.
+    this.#config = config as KanbanConfig<object> as KanbanConfig<DataRecord>;
     this.#teardown();
     this.#started = false;
     for (const el of this.#cards.values()) getRuntime().binder.unbind(el);
@@ -108,7 +189,7 @@ export class Kanban extends Component {
       const { listViews } = getRuntime();
       const view = 'ids' in config.list ? config.list : listViews.getOrCreate(config.list);
       if (view.status === 'idle' || view.status === 'stale') {
-        listViews.load(view).catch(error => this.emit('kanban:error', { action: 'load', error }));
+        listViews.load(view).catch(error => this.emit<KanbanErrorDetail>('kanban:error', { action: 'load', error: toError(error) }));
       }
     }
   }
@@ -140,7 +221,8 @@ export class Kanban extends Component {
     this.#render();
   }
 
-  get config(): KanbanConfig | null {
+  /** The current configuration, or null before `configure()`. */
+  get config(): KanbanConfig<DataRecord> | null {
     return this.#config;
   }
 
@@ -163,7 +245,7 @@ export class Kanban extends Component {
     const board = document.createElement('div');
     board.className = 'ar-kanban';
     for (const column of config.columns) {
-      const id = `${this.id || 'ar-kanban'}-col-${column.value}`;
+      const id = `${this.id || this.#uid}-col-${column.value}`;
       const section = document.createElement('section');
       section.className = 'ar-kanban__column';
       section.dataset.column = column.value;
@@ -197,7 +279,7 @@ export class Kanban extends Component {
     mixinRegistry.ensure('sortable', sortableMixin).ensure('context-menu', contextMenuMixin);
     const menu = this.#menuItems();
     for (const list of this.querySelectorAll<HTMLElement>('.ar-kanban__cards')) {
-      this.useMixin('sortable', { group: `kanban-${this.id || 'board'}` }, list);
+      this.useMixin('sortable', { group: `kanban-${this.id || this.#uid}` }, list);
       if (menu.length) this.useMixin('context-menu', { target: 'li[data-id]', items: menu }, list);
     }
     this.listen(this, 'sortable:end', e => {
@@ -210,7 +292,7 @@ export class Kanban extends Component {
       const id = target.dataset.id!;
       if (action === 'kanban:delete') void this.deleteCard(id);
       else if (action.startsWith('kanban:move:')) void this.move(id, action.slice('kanban:move:'.length), Infinity);
-      else this.emit('kanban:action', { id, action });
+      else this.emit<KanbanActionDetail>('kanban:action', { id, action });
     });
     this.delegate('keydown', 'li[data-id]', (e, el) => {
       if ((e as KeyboardEvent).key === 'Delete' && config.remove) void this.deleteCard((el as HTMLElement).dataset.id!);
@@ -261,17 +343,17 @@ export class Kanban extends Component {
     });
   }
 
-  #columnOf(data: Record<string, unknown>): string {
+  #columnOf(data: DataRecord): string {
     return String(data[this.#config!.groupBy] ?? '');
   }
 
-  #orderOf(data: Record<string, unknown>): number {
+  #orderOf(data: DataRecord): number {
     return Number(data[this.#config!.orderField ?? 'order'] ?? 0);
   }
 
-  #objects(): Array<StoredObject<Record<string, unknown>>> {
+  #objects(): Array<StoredObject<DataRecord>> {
     const config = this.#config!;
-    return getRuntime().store.getByType<Record<string, unknown>>(config.type).filter(o => !config.filter || config.filter(o.data));
+    return getRuntime().store.getByType<DataRecord>(config.type).filter(o => !config.filter || config.filter(o.data));
   }
 
   #render(): void {
@@ -304,7 +386,7 @@ export class Kanban extends Component {
     if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
-  #card(obj: StoredObject<Record<string, unknown>>): HTMLElement {
+  #card(obj: StoredObject<DataRecord>): HTMLElement {
     const config = this.#config!;
     const { binder, optimistic } = getRuntime();
     let el = this.#cards.get(obj.id);
@@ -344,7 +426,7 @@ export class Kanban extends Component {
     const config = this.#config;
     if (!config) return false;
     const { store, optimistic } = getRuntime();
-    const data = store.getData<Record<string, unknown>>(config.type, id);
+    const data = store.getData<DataRecord>(config.type, id);
     if (!data) return false;
     const from = this.#columnOf(data);
     const target = config.columns.find(c => c.value === column);
@@ -354,19 +436,21 @@ export class Kanban extends Component {
       this.#render();
       return false;
     }
-    if (!this.emit('kanban:move', { id, from, to: column, index })) {
+    if (!this.emit<KanbanMoveDetail>('kanban:move', { id, from, to: column, index })) {
       this.#render();
       return false;
     }
     const changes = { [config.groupBy]: column, [config.orderField ?? 'order']: this.orderAt(column, index, id) };
     try {
-      await optimistic.update(config.type, id, changes, () => this.#call(config.save, [id, changes]) as Promise<Record<string, unknown> | void>);
+      const save = config.save;
+      await optimistic.update<DataRecord>(config.type, id, changes, () =>
+        typeof save === 'function' ? save(id, changes) : save ? this.#send<DataRecord | void>(save, 'PATCH', id, changes) : Promise.resolve());
       if (from !== column) announce(`Moved to ${target.label}`);
-      this.emit('kanban:moved', { id, from, to: column });
+      this.emit<KanbanMovedDetail>('kanban:moved', { id, from, to: column });
       return true;
     } catch (error) {
       announce(`Couldn't move the card. It's back in ${config.columns.find(c => c.value === from)?.label ?? 'its column'}.`);
-      this.emit('kanban:move-error', { id, from, to: column, error });
+      this.emit<KanbanMoveErrorDetail>('kanban:move-error', { id, from, to: column, error: toError(error) });
       return false;
     } finally {
       this.#schedule();
@@ -379,35 +463,38 @@ export class Kanban extends Component {
     if (!config?.remove) return false;
     const { optimistic } = getRuntime();
     if (optimistic.isPending(config.type, id)) return false;
-    const data = getRuntime().store.getData<Record<string, unknown>>(config.type, id);
+    const data = getRuntime().store.getData<DataRecord>(config.type, id);
     if (config.beforeDelete && data && !(await config.beforeDelete(data))) return false;
     // Keep focus on the board: move it to a neighbouring card first.
     const el = this.#cards.get(id);
     if (el?.contains(document.activeElement)) ((el.nextElementSibling ?? el.previousElementSibling) as HTMLElement | null)?.focus();
     try {
-      await optimistic.delete(config.type, id, () => this.#call(config.remove, [id]));
+      const remove = config.remove;
+      await optimistic.delete(config.type, id, () => (typeof remove === 'function' ? remove(id) : this.#send<ResponseData>(remove, 'DELETE', id)));
       announce('Card deleted');
-      this.emit('kanban:delete', { id });
+      this.emit<KanbanDeleteDetail>('kanban:delete', { id });
       return true;
     } catch (error) {
-      this.emit('kanban:error', { action: 'delete', id, error });
+      this.emit<KanbanErrorDetail>('kanban:error', { action: 'delete', id, error: toError(error) });
       return false;
     }
   }
 
   /** Add a card to a column (needs `create`). */
-  async createCard(column: string, fields: Record<string, unknown>): Promise<string | null> {
+  async createCard(column: string, fields: DataRecord): Promise<string | null> {
     const config = this.#config;
     if (!config?.create) return null;
     const { store, optimistic } = getRuntime();
     const data = { ...config.defaults, ...fields, [config.groupBy]: column, [config.orderField ?? 'order']: this.orderAt(column, Infinity) };
     try {
-      const result = await optimistic.create(config.type, data, () => this.#call(config.create, [data]) as Promise<Record<string, unknown>>);
+      const create = config.create;
+      const result = await optimistic.create<DataRecord>(config.type, data, () =>
+        (typeof create === 'function' ? create(data) : this.#send<DataRecord>(create, 'POST', undefined, data)));
       const id = store.getId(config.type, result) ?? null;
-      this.emit('kanban:create', { id, data: result });
+      this.emit<KanbanCreateDetail>('kanban:create', { id, data: result });
       return id;
     } catch (error) {
-      this.emit('kanban:error', { action: 'create', error });
+      this.emit<KanbanErrorDetail>('kanban:error', { action: 'create', error: toError(error) });
       return null;
     }
   }
@@ -419,19 +506,16 @@ export class Kanban extends Component {
     if (title) void this.createCard(input.dataset.new!, { [this.#config!.titleField ?? 'title']: title });
   }
 
-  async #call<A extends unknown[]>(request: Request<A, unknown> | undefined, args: A): Promise<unknown> {
-    if (!request) return undefined;
-    if (typeof request === 'function') return request(...args);
+  /** Call a registered endpoint: `:id` filled with the card id, `fallback` unless a method is set. */
+  async #send<R>(request: KanbanEndpoint, fallback: HttpMethod, id?: string, body?: DataRecord): Promise<R> {
     const { http } = getRuntime();
     const endpoint = http.getEndpoint(request.endpoint);
     if (!endpoint) throw new Error(`Unknown endpoint "${request.endpoint}"`);
-    const [first, second] = args as unknown[];
-    const isId = typeof first === 'string';
-    return http.request({
+    return http.request<R>({
       url: endpoint.url,
-      method: request.method ?? endpoint.method ?? (isId ? (second === undefined ? 'DELETE' : 'PATCH') : 'POST'),
-      params: isId ? { id: first } : undefined,
-      body: isId ? second : first,
+      method: request.method ?? endpoint.method ?? fallback,
+      params: id === undefined ? undefined : { id },
+      body,
     });
   }
 }

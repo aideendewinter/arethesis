@@ -64,6 +64,19 @@ describe('OptimisticUpdateManager', () => {
     expect(rollback).toHaveBeenCalledWith(expect.objectContaining({ error: expect.any(Error) }));
   });
 
+  it('reports a rollback with an Error even when the API call rejects with something else', async () => {
+    const { store, opt } = setup();
+    store.upsert('T', '1', { a: 1 });
+    const rollback = vi.fn();
+    opt.on('rollback', rollback);
+    await expect(opt.update('T', '1', { a: 2 }, () => Promise.reject('offline'))).rejects.toBe('offline');
+    const error = rollback.mock.calls[0][0].error as Error;
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe('offline');
+    expect(error.cause).toBe('offline');
+    expect(store.getData('T', '1')).toEqual({ a: 1 });
+  });
+
   it('does not clobber a field changed by someone else meanwhile', async () => {
     const { store, opt } = setup();
     store.upsert('T', '1', { title: 'a' });

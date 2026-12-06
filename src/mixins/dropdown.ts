@@ -9,12 +9,19 @@
  * @module mixins/dropdown
  */
 
-import type { DropdownOptions, MixinInstance } from './types';
+import type { DropdownInstance, DropdownOptions } from './types';
 import { emit } from './utils';
 import { attachPopup } from './popup';
 import { uniqueId } from '../utils/dom';
 
-export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}): MixinInstance {
+/**
+ * Replace a `<select>` with a filterable combobox. Returns an instance with
+ * `open()`, `close()` and `refresh()`. Throws if `host` isn't a `<select>`.
+ *
+ * @param host - The `<select>` element.
+ * @param options - See {@link DropdownOptions}.
+ */
+export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}): DropdownInstance {
   if (!(host instanceof HTMLSelectElement)) throw new Error('dropdown mixin must be applied to a <select>');
   const select: HTMLSelectElement = host;
   const { searchable = true, emptyText = 'No matches' } = options;
@@ -43,7 +50,6 @@ export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}):
     input.setAttribute('aria-label', select.getAttribute('aria-label')!);
   }
   input.id = `${id}-input`;
-  if (select.disabled) input.disabled = true;
 
   const list = document.createElement('ul');
   list.className = 'dropdown__list';
@@ -63,10 +69,12 @@ export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}):
       else input.setAttribute(attr, value);
     }
     input.classList.toggle('is-invalid', select.classList.contains('is-invalid'));
+    input.disabled = select.disabled;
+    if (select.disabled && !list.hidden) close();
   };
   mirror();
   const attrObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(mirror) : null;
-  attrObserver?.observe(select, { attributes: true, attributeFilter: ['aria-invalid', 'aria-describedby', 'aria-required', 'class'] });
+  attrObserver?.observe(select, { attributes: true, attributeFilter: ['aria-invalid', 'aria-describedby', 'aria-required', 'class', 'disabled'] });
   select.classList.add('ar-visually-hidden');
   select.tabIndex = -1;
   select.setAttribute('aria-hidden', 'true');
@@ -114,7 +122,7 @@ export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}):
 
   function open(): void {
     if (!list.hidden || input.disabled) return;
-    render(searchable ? '' : '');
+    render();
     popup.show();
     input.setAttribute('aria-expanded', 'true');
     wrapper.classList.add('is-open');
@@ -141,7 +149,7 @@ export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}):
       select.dispatchEvent(new Event('input', { bubbles: true }));
       select.dispatchEvent(new Event('change', { bubbles: true }));
       options.onChange?.(opt.value);
-      emit(select, 'dropdown:change', { value: opt.value, label: opt.textContent });
+      emit(select, 'dropdown:change', { value: opt.value, label: opt.textContent ?? '' });
     }
   }
 
@@ -208,7 +216,7 @@ export function dropdownMixin(host: HTMLElement, options: DropdownOptions = {}):
   return {
     name: 'dropdown',
     element: select,
-    options: options as Record<string, unknown>,
+    options,
     open,
     close,
     /** Re-read options from the select (call after changing them). */

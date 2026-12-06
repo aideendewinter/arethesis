@@ -7,6 +7,8 @@
  * @module utils/path
  */
 
+import type { DataValue } from './values';
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Whether a key is unsafe to read/write via dynamic property access. */
@@ -23,45 +25,51 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 
 /**
  * Read a dotted path (`'a.b.0.c'`) from a value. An empty path returns the value itself.
+ *
+ * `T` is the type you expect at the path (it isn't checked); it defaults to
+ * {@link DataValue}.
  */
-export function getPath(obj: unknown, path: string | undefined): unknown {
-  if (path === undefined || path === '') return obj;
+export function getPath<T = DataValue>(obj: unknown, path: string | undefined): T | undefined {
+  if (path === undefined || path === '') return obj as T;
   let current: unknown = obj;
   for (const part of path.split('.')) {
     if (current === null || current === undefined) return undefined;
     if (isForbiddenKey(part)) return undefined;
     if (typeof current !== 'object' && typeof current !== 'function') return undefined;
     if (!Object.prototype.hasOwnProperty.call(current, part)) return undefined;
-    current = (current as Record<string, unknown>)[part];
+    current = Reflect.get(current, part);
   }
-  return current;
+  return current as T | undefined;
 }
 
 /**
  * Write a dotted path, creating intermediate plain objects. Returns false if the
  * path contains a forbidden segment.
  */
-export function setPath(obj: Record<string, unknown>, path: string, value: unknown): boolean {
+export function setPath<V = DataValue>(obj: object, path: string, value: V): boolean {
   const parts = path.split('.');
   if (parts.some(isForbiddenKey)) return false;
-  let current: Record<string, unknown> = obj;
+  let current: object = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const part = parts[i];
-    const next = current[part];
+    let next: object | null = Reflect.get(current, part);
     if (typeof next !== 'object' || next === null) {
-      current[part] = {};
+      next = {};
+      Reflect.set(current, part, next);
     }
-    current = current[part] as Record<string, unknown>;
+    current = next;
   }
-  current[parts[parts.length - 1]] = value;
+  Reflect.set(current, parts[parts.length - 1], value);
   return true;
 }
 
 /**
  * Recursively merge `source` into a copy of `target`. Plain objects merge; arrays
- * and other values replace. Forbidden keys are skipped.
+ * and other values replace. Forbidden keys are skipped. An undefined `source`
+ * leaves `target` as it is.
  */
-export function deepMerge<T>(target: T, source: unknown): T {
+export function deepMerge<T, S = Partial<T>>(target: T, source: S): T {
+  if (source === undefined) return target;
   if (!isPlainObject(target) || !isPlainObject(source)) {
     return source as T;
   }
@@ -78,27 +86,30 @@ export function deepMerge<T>(target: T, source: unknown): T {
 }
 
 /** Shallow copy without forbidden keys. */
-export function safeAssign<T extends Record<string, unknown>>(target: T, source: unknown): T {
+export function safeAssign<T extends object>(target: T, source: unknown): T {
   if (!isPlainObject(source)) return target;
   for (const key of Object.keys(source)) {
-    if (!isForbiddenKey(key)) (target as Record<string, unknown>)[key] = source[key];
+    if (!isForbiddenKey(key)) Reflect.set(target, key, source[key]);
   }
   return target;
 }
 
-/** Structural equality for JSON-like values. */
+/**
+ * Structural equality for JSON-like values: primitives, arrays, plain objects,
+ * and Dates by time. Other objects (Maps, Files, class instances) are only
+ * equal to themselves.
+ */
 export function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
+  if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
   }
-  const ka = Object.keys(a as object);
-  const kb = Object.keys(b as object);
-  if (ka.length !== kb.length) return false;
-  return ka.every(k => deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every(k => Object.hasOwn(b, k) && deepEqual(a[k], b[k]));
 }
 
 /** Stable JSON stringify (sorted keys) for deterministic ids. */
@@ -106,9 +117,9 @@ export function stableStringify(value: unknown): string {
   if (value === undefined) return '';
   if (typeof value !== 'object' || value === null) return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const keys = Object.keys(value as object).sort();
+  const keys = Object.keys(value).sort();
   return `{${keys
-    .filter(k => (value as Record<string, unknown>)[k] !== undefined)
-    .map(k => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`)
+    .filter(k => Reflect.get(value, k) !== undefined)
+    .map(k => `${JSON.stringify(k)}:${stableStringify(Reflect.get(value, k))}`)
     .join(',')}}`;
 }

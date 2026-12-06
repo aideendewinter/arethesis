@@ -17,26 +17,32 @@
 import { placeFloating, type Placement } from './utils';
 import { pushLayer } from '../utils/layers';
 
+/** Options for {@link attachPopup}. */
 export interface PopupOptions {
   /** What to place it next to: an element, or a rect (such as a pointer position). */
   anchor: () => Element | DOMRect;
+  /** Preferred side of the anchor; it flips when there's no room. @default 'bottom' */
   placement?: Placement;
-  /** Distance from the anchor, in px. */
+  /** Distance from the anchor, in px. @default 8 */
   gap?: number;
   /**
    * `manual` (the default) stays open until hidden; the caller handles
    * dismissal. `hint` is for tooltips: it never closes other popups.
    */
   mode?: 'manual' | 'hint';
-  /** Make it at least as wide as the anchor (for lists under an input). */
+  /** Make it at least as wide as the anchor (for lists under an input). @default false */
   matchWidth?: boolean;
   /** Keep it next to the anchor while the page scrolls or resizes. Default true. */
   follow?: boolean;
 }
 
+/** A popup created by {@link attachPopup}. */
 export interface Popup {
+  /** Open it next to its anchor (or re-place it if it's already open). */
   show(): void;
+  /** Close it. */
   hide(): void;
+  /** Whether it's open. */
   isOpen(): boolean;
   /** Place it again (after its content or anchor changed size). */
   reposition(): void;
@@ -46,7 +52,7 @@ export interface Popup {
 
 /** Whether the browser supports the Popover API. */
 export function supportsPopover(): boolean {
-  return typeof HTMLElement !== 'undefined' && typeof (HTMLElement.prototype as { showPopover?: unknown }).showPopover === 'function';
+  return typeof HTMLElement !== 'undefined' && typeof (HTMLElement.prototype as { showPopover?: () => void }).showPopover === 'function';
 }
 
 let hintSupported: boolean | null = null;

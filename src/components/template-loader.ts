@@ -10,6 +10,10 @@
 
 import { cssEscape, parseHtml } from '../utils/dom';
 
+/**
+ * Fetches, parses and caches template files. Components use the shared
+ * `templateLoader`; create your own only for isolated tests.
+ */
 export class TemplateLoader {
   private files = new Map<string, DocumentFragment>();
   private pending = new Map<string, Promise<DocumentFragment>>();
@@ -88,6 +92,7 @@ export class TemplateLoader {
     await Promise.all(paths.map(p => this.loadFile(p)));
   }
 
+  /** Whether a file (or inline registration) is in the cache. */
   isCached(path: string): boolean {
     return this.files.has(path);
   }

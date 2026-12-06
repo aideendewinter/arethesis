@@ -9,11 +9,19 @@
  * @module mixins/infinite-scroll
  */
 
-import type { InfiniteScrollOptions, MixinInstance } from './types';
+import type { InfiniteScrollInstance, InfiniteScrollOptions } from './types';
 import { emit } from './utils';
+import { toError } from '../utils/errors';
 import { getRuntime, hasRuntime } from '../components/runtime';
 
-export function infiniteScrollMixin(element: HTMLElement, options: InfiniteScrollOptions = {}): MixinInstance {
+/**
+ * Load more content when the end of an element scrolls into view. Returns an
+ * instance with `load()`.
+ *
+ * @param element - The list or scroll container.
+ * @param options - See {@link InfiniteScrollOptions}.
+ */
+export function infiniteScrollMixin(element: HTMLElement, options: InfiniteScrollOptions = {}): InfiniteScrollInstance {
   const threshold = options.threshold ?? 300;
   let loading = false;
   let destroyed = false;
@@ -29,7 +37,8 @@ export function infiniteScrollMixin(element: HTMLElement, options: InfiniteScrol
 
   const loadMore = async (): Promise<void> => {
     if (options.loadMore) {
-      await options.loadMore();
+      // `loadMore` may return a promise: wait for it.
+      await Promise.resolve(options.loadMore());
     } else if (options.view && hasRuntime()) {
       await getRuntime().listViews.loadMore(options.view);
     }
@@ -64,8 +73,12 @@ export function infiniteScrollMixin(element: HTMLElement, options: InfiniteScrol
     observer.observe(target);
   };
 
+  /** Whether there's anything to load from: a `loadMore`, or a ListView that exists. */
+  const hasSource = (): boolean => !!options.loadMore || !!listView();
+
   async function trigger(): Promise<void> {
-    if (loading || destroyed || !hasMore()) return;
+    // Without a source, a load would do nothing and re-observing would fire again at once.
+    if (loading || destroyed || !hasSource() || !hasMore()) return;
     if (!emit(element, 'infinite-scroll:load', {})) return;
     loading = true;
     element.classList.add('is-loading-more');
@@ -74,7 +87,7 @@ export function infiniteScrollMixin(element: HTMLElement, options: InfiniteScrol
       await loadMore();
       emit(element, 'infinite-scroll:loaded', {});
     } catch (error) {
-      emit(element, 'infinite-scroll:error', { error });
+      emit(element, 'infinite-scroll:error', { error: toError(error) });
     } finally {
       loading = false;
       element.classList.remove('is-loading-more');
@@ -91,7 +104,7 @@ export function infiniteScrollMixin(element: HTMLElement, options: InfiniteScrol
   return {
     name: 'infinite-scroll',
     element,
-    options: options as Record<string, unknown>,
+    options,
     /** Trigger a load now (respects `hasMore`). */
     load: trigger,
     destroy: () => {

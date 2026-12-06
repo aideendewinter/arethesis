@@ -129,7 +129,7 @@ describe('<a-combobox>', () => {
     vi.useFakeTimers();
     try {
       const resolvers: Array<() => void> = [];
-      const source = vi.fn((q: string, signal: AbortSignal) => new Promise<Array<Record<string, unknown>>>(resolve => {
+      const source = vi.fn((q: string, signal: AbortSignal) => new Promise<Array<{ id: number; name: string }>>(resolve => {
         resolvers.push(() => resolve([{ id: 1, name: `${q} One` }, { id: 2, name: `${q} Two` }]));
         void signal;
       }));

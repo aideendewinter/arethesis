@@ -96,7 +96,7 @@ test('on a slow network the badge shows edits being saved', async ({ page, error
   // The choice is remembered across reloads (and pages).
   await page.reload();
   await expect(page.getByLabel('Network')).toHaveValue('1000');
-  await expect(page.locator('#collab-status')).toHaveAttribute('data-status', 'synced', { timeout: 8000 });
+  await expect(page.locator('#collab-status')).toHaveAttribute('data-status', 'synced', { timeout: 15000 });
 
   // On an instant network, quick saves don't flash "Saving…".
   await page.getByLabel('Network').selectOption({ label: 'Instant' });

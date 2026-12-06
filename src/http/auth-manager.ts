@@ -13,16 +13,24 @@
 import type { AuthConfig, TokenPayload } from './types';
 import { Emitter } from '../utils/emitter';
 import { getPath } from '../utils/path';
+import type { JsonValue } from '../utils/values';
 
-export interface AuthEvents extends Record<string, unknown> {
-  /** Tokens were set (login or refresh). */
-  change: { authenticated: boolean };
+/** Events emitted by `AuthManager`. */
+export type AuthEvents = {
+  /** Tokens were set or cleared, here or in another tab. */
+  change: {
+    /** Whether a valid token is now stored. */
+    authenticated: boolean;
+  };
+  /** `login()` succeeded. */
   login: void;
+  /** `logout()` finished. */
   logout: void;
+  /** The access token was refreshed. */
   refresh: void;
   /** The session could not be refreshed. */
   expired: void;
-}
+};
 
 class MemoryStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
   private map = new Map<string, string>();
@@ -59,7 +67,12 @@ function decodeBase64Url(segment: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+/**
+ * Stores tokens, refreshes them before they expire and handles login and
+ * logout. Created by `app.init({ auth })` and available as `app.auth`.
+ */
 export class AuthManager extends Emitter<AuthEvents> {
+  /** The configuration, with defaults filled in. */
   readonly config: Required<Pick<AuthConfig, 'accessTokenKey' | 'refreshTokenKey' | 'refreshThreshold' | 'refreshBodyField'>> & AuthConfig;
   private storage: StorageLike;
   private refreshPromise: Promise<boolean> | null = null;
@@ -68,6 +81,10 @@ export class AuthManager extends Emitter<AuthEvents> {
   private resolveUrl: (url: string) => string;
   private storageListener: ((e: StorageEvent) => void) | null = null;
 
+  /**
+   * @param config - Auth configuration.
+   * @param options - `fetch` returns the fetch implementation to use; `resolveUrl` resolves the auth URLs (against `http.baseUrl` when created by `init()`).
+   */
   constructor(
     config: AuthConfig,
     options: { fetch?: () => typeof fetch; resolveUrl?: (url: string) => string } = {}
@@ -97,6 +114,7 @@ export class AuthManager extends Emitter<AuthEvents> {
 
   // ── Tokens ───────────────────────────────────────────────────────────────
 
+  /** The stored access token, or `null`. */
   getAccessToken(): string | null {
     try {
       return this.storage.getItem(this.config.accessTokenKey);
@@ -105,6 +123,7 @@ export class AuthManager extends Emitter<AuthEvents> {
     }
   }
 
+  /** The stored refresh token, or `null`. */
   getRefreshToken(): string | null {
     try {
       return this.storage.getItem(this.config.refreshTokenKey);
@@ -113,6 +132,9 @@ export class AuthManager extends Emitter<AuthEvents> {
     }
   }
 
+  /**
+   * Store tokens and emit `change`. Without a refresh token, the stored one is kept.
+   */
   setTokens(accessToken: string, refreshToken?: string | null): void {
     try {
       this.storage.setItem(this.config.accessTokenKey, accessToken);
@@ -124,6 +146,7 @@ export class AuthManager extends Emitter<AuthEvents> {
     this.emit('change', { authenticated: true });
   }
 
+  /** Remove both tokens and emit `change`. Does not call the server; see `logout()`. */
   clearTokens(): void {
     try {
       this.storage.removeItem(this.config.accessTokenKey);
@@ -145,8 +168,8 @@ export class AuthManager extends Emitter<AuthEvents> {
       const parts = token.split('.');
       if (parts.length === 3) {
         try {
-          const decoded = JSON.parse(decodeBase64Url(parts[1]));
-          payload = decoded && typeof decoded === 'object' ? decoded as TokenPayload : null;
+          const decoded = JSON.parse(decodeBase64Url(parts[1])) as JsonValue;
+          payload = decoded && typeof decoded === 'object' && !Array.isArray(decoded) ? decoded as TokenPayload : null;
         } catch {
           payload = null;
         }
@@ -169,10 +192,12 @@ export class AuthManager extends Emitter<AuthEvents> {
     return exp - Date.now() / 1000;
   }
 
+  /** The token's `exp` has passed. */
   isTokenExpired(token: string): boolean {
     return this.secondsUntilExpiry(token) <= 0;
   }
 
+  /** The token expires within `refreshThreshold` seconds (or already has). */
   isTokenExpiringSoon(token: string): boolean {
     return this.secondsUntilExpiry(token) <= this.config.refreshThreshold;
   }
@@ -239,7 +264,7 @@ export class AuthManager extends Emitter<AuthEvents> {
 
   private async readTokens(response: Response): Promise<{ access: string; refresh?: string } | null> {
     try {
-      const body = await response.json();
+      const body = await response.json() as JsonValue;
       const access = getPath(body, this.config.tokenPaths?.accessToken ?? 'access_token');
       const refresh = getPath(body, this.config.tokenPaths?.refreshToken ?? 'refresh_token');
       if (typeof access !== 'string' || !access) return null;
@@ -261,7 +286,7 @@ export class AuthManager extends Emitter<AuthEvents> {
    * Post credentials to `loginUrl` and store the returned tokens.
    * Resolves to the response body on success, or `null` on failure.
    */
-  async login<T = unknown>(credentials: Record<string, unknown>): Promise<T | null> {
+  async login<T = JsonValue>(credentials: object): Promise<T | null> {
     try {
       const response = await this.fetchImpl()(this.resolveUrl(this.config.loginUrl), {
         method: 'POST',

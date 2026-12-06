@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PersistenceManager } from '../persistence-manager';
 import type { StoredObject } from '../types';
+import type { DataRecord, DataValue } from '../../utils/values';
 
 let counter = 0;
 const dbName = () => `test-db-${++counter}`;
-const obj = (type: string, id: string, data: unknown, lastUpdated = Date.now()): StoredObject => ({
+const obj = (type: string, id: string, data: DataRecord, lastUpdated = Date.now()): StoredObject => ({
   type, id, data, version: 1, lastUpdated, sources: new Set(['api']), status: 'fresh',
 });
 
@@ -52,7 +53,7 @@ describe('PersistenceManager', () => {
   it('skips non-cloneable objects without failing the batch', async () => {
     const pm = new PersistenceManager({ dbName: dbName() });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    pm.save(obj('P', 'bad', { fn: () => 1 }));
+    pm.save(obj('P', 'bad', { fn: (() => 1) as unknown as DataValue })); // deliberately not cloneable
     pm.save(obj('P', 'good', { a: 1 }));
     await pm.flush();
     expect((await pm.loadAll()).map(o => o.id)).toContain('good');

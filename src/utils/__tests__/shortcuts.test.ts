@@ -174,6 +174,40 @@ describe('Escape and layers', () => {
     release();
   });
 
+  it('closes app layers on Escape even with no shortcuts registered (regression)', () => {
+    const close = vi.fn(() => release());
+    const release = pushLayer(null, close);
+    const e = press(document.body, 'Escape');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(e.defaultPrevented).toBe(true);
+    expect(topLayer()).toBeNull();
+    // Nothing open: Escape is left alone.
+    expect(press(document.body, 'Escape').defaultPrevented).toBe(false);
+    // With shortcuts registered too, the layer still closes exactly once.
+    const escape = vi.fn();
+    register({ Escape: escape });
+    const closeTwo = vi.fn(() => releaseTwo());
+    const releaseTwo = pushLayer(null, closeTwo);
+    const keepOpen = vi.fn();
+    const releaseBelow = pushLayer(null, keepOpen);
+    releaseBelow();
+    press(document.body, 'Escape');
+    expect(closeTwo).toHaveBeenCalledTimes(1);
+    expect(keepOpen).not.toHaveBeenCalled();
+    expect(escape).not.toHaveBeenCalled();
+  });
+
+  it('closes only the top app layer, not the one below it', () => {
+    const below = vi.fn();
+    const releaseBelow = pushLayer(null, below);
+    const top = vi.fn(() => releaseTop());
+    const releaseTop = pushLayer(null, top);
+    press(document.body, 'Escape');
+    expect(top).toHaveBeenCalledTimes(1);
+    expect(below).not.toHaveBeenCalled();
+    releaseBelow();
+  });
+
   it('leaves Escape to an open popup, even one that closes itself first', () => {
     const escape = vi.fn();
     register({ Escape: escape });

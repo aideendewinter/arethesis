@@ -377,4 +377,14 @@ describe('<a-markdown-editor>', () => {
     ed.querySelector('.ar-md__source')!.dispatchEvent(new Event('scroll'));
     ed.remove();
   });
+  it('tells undo and redo apart in the input events it fires', async () => {
+    const { ed, ta } = await mount('Hello');
+    type(ta, 'Hello world');
+    const types: string[] = [];
+    ta.addEventListener('input', e => types.push((e as InputEvent).inputType));
+    ed.undo();
+    ed.redo();
+    expect(types).toEqual(['historyUndo', 'historyRedo']);
+    ed.remove();
+  });
 });

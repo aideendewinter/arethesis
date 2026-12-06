@@ -229,14 +229,20 @@ function renderTable(header: string, divider: string, rows: string[], offset: nu
   return `<table data-line="${offset}"><thead><tr>${head}</tr></thead>${body ? `<tbody>${body}</tbody>` : ''}</table>`;
 }
 
-/** Render Markdown to sanitized HTML. */
+/**
+ * Render Markdown to sanitized HTML. Raw HTML in the source is shown as
+ * text, and block elements carry `data-line` (their 0-based source line).
+ */
 export function renderMarkdown(source: string): string {
   const html = renderBlocks(source.replace(/\r\n?/g, '\n').split('\n'), 0);
   return sanitizeHtml(html, { allowedTags: ALLOWED_TAGS, allowedAttributes: ALLOWED_ATTRIBUTES });
 }
 
+/** A heading in a Markdown document. */
 export interface OutlineEntry {
+  /** 1 to 6, from the number of `#`s. */
   level: number;
+  /** The heading's text, without `*`, `_`, backticks and `~`. */
   text: string;
   /** 0-based source line. */
   line: number;

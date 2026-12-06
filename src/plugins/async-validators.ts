@@ -12,7 +12,7 @@
  * - `validEmailDomain {allowed?, blocked?, checkMx?, mxEndpoint='/check-mx'}` → MX check expects `{ valid }`
  * - `remote {endpoint, param='value', validPath='valid', messagePath='message'}`: generic
  *
- * @module plugins/async-validators
+ * @module arethesis/plugins/async-validators
  */
 
 import type { ArethesisPlugin } from './types';
@@ -20,8 +20,10 @@ import { VERSION } from '../version';
 import type { ValidatorContext, ValidatorResult } from '../binding/types';
 import type { Arethesis } from '../core/arethesis';
 import { getPath } from '../utils/path';
+import type { JsonValue } from '../utils/values';
 import { sleep } from '../utils/backoff';
 
+/** Options for the `async-validators` plugin, passed to `app.use()` or `init({ plugins })`. */
 export interface AsyncValidatorsOptions {
   /** Debounce in ms. @default 300 */
   debounce?: number;
@@ -29,14 +31,23 @@ export interface AsyncValidatorsOptions {
   failOpen?: boolean;
 }
 
+/**
+ * Create the `async-validators` plugin: `usernameAvailable`, `uniqueField`,
+ * `validEmailDomain` and `remote`. Registered by name as `'async-validators'`
+ * when you import `arethesis`. Its validators need the plugin installed on an
+ * app, because they send requests through `app.http`.
+ */
 export function asyncValidatorsPlugin(): ArethesisPlugin<AsyncValidatorsOptions> {
   let app: Arethesis | null = null;
   let opts: Required<AsyncValidatorsOptions> = { debounce: 300, failOpen: true };
   const latest = new Map<string, AbortController>();
 
   /**
-   * Debounce per field+validator. A superseded check resolves `true` quietly;
-   * its result is ignored by the binder anyway.
+   * Debounce, then run. A superseded check resolves `true` quietly; its result
+   * is ignored by the binder anyway. With `ctx.signal` (the binder passes one
+   * per field and aborts it when a newer value is checked), that signal alone
+   * decides, so fields with the same name in different forms don't cancel each
+   * other. Without one, checks are tracked per field name and validator.
    */
   async function check(
     ctx: ValidatorContext,
@@ -44,10 +55,10 @@ export function asyncValidatorsPlugin(): ArethesisPlugin<AsyncValidatorsOptions>
     run: (signal: AbortSignal) => Promise<ValidatorResult>,
     unavailable: string,
   ): Promise<ValidatorResult> {
-    const key = `${ctx.field}:${ctx.rule.type}`;
-    latest.get(key)?.abort();
+    const key = ctx.signal ? null : `${ctx.field}:${ctx.rule.type}`;
+    if (key) latest.get(key)?.abort();
     const controller = new AbortController();
-    latest.set(key, controller);
+    if (key) latest.set(key, controller);
     ctx.signal?.addEventListener('abort', () => controller.abort(), { once: true });
     try {
       await sleep(debounce ?? opts.debounce, controller.signal);
@@ -57,13 +68,13 @@ export function asyncValidatorsPlugin(): ArethesisPlugin<AsyncValidatorsOptions>
       void err;
       return opts.failOpen ? true : unavailable;
     } finally {
-      if (latest.get(key) === controller) latest.delete(key);
+      if (key && latest.get(key) === controller) latest.delete(key);
     }
   }
 
-  async function get(endpoint: string, params: Record<string, string>, signal: AbortSignal): Promise<unknown> {
+  async function get(endpoint: string, params: Record<string, string>, signal: AbortSignal): Promise<JsonValue> {
     if (!app) throw new Error('async-validators: plugin not installed');
-    return app.http.request({ url: endpoint, params, signal, retry: false, dedupe: false });
+    return app.http.request<JsonValue>({ url: endpoint, params, signal, retry: false, dedupe: false });
   }
 
   return {

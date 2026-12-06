@@ -7,7 +7,7 @@
  * reading.set([words[12]]);
  * ```
  * ```css
- * ::highlight(reading), .ar-highlight[data-highlight=reading] { background: var(--ar-color-accent-subtle); }
+ * ::highlight(reading), .ar-highlight[data-highlight=reading] { background: var(--ar-accent-soft); }
  * ```
  *
  * It uses the CSS Custom Highlight API, so copying, selection, find-in-page
@@ -25,6 +25,7 @@
 
 import { textOffset, textRange } from './text-ranges';
 
+/** Options for {@link highlighter}. */
 export interface HighlighterOptions {
   /** Which highlight wins where two overlap (higher on top). Native only. @default 0 */
   priority?: number;
@@ -34,16 +35,23 @@ export interface HighlighterOptions {
   type?: 'highlight' | 'spelling-error' | 'grammar-error';
 }
 
+/** A named set of highlighted ranges, returned by {@link highlighter}. */
 export interface Highlighter {
+  /** The highlight's name, as used in `::highlight(name)` and `data-highlight`. */
   readonly name: string;
   /** True when it uses the native API. */
   readonly native: boolean;
   /** The highlighted ranges, in the order they were added. */
   readonly ranges: Range[];
+  /** Replace the highlighted ranges. */
   set(ranges: Iterable<Range>): void;
+  /** Highlight more ranges (ones already highlighted are skipped). */
   add(...ranges: Range[]): void;
+  /** Stop highlighting one range. */
   delete(range: Range): void;
+  /** True if the range is highlighted (the same Range object). */
   has(range: Range): boolean;
+  /** Remove every range. */
   clear(): void;
   /** Clear it and give up the name. */
   destroy(): void;
@@ -52,15 +60,18 @@ export interface Highlighter {
 interface HighlightLike {
   priority: number;
   type?: string;
-  add(range: AbstractRange): unknown;
+  add(range: AbstractRange): HighlightLike;
   clear(): void;
 }
 
 type HighlightRegistryLike = Map<string, HighlightLike>;
 
+/** What the Highlight API adds to `globalThis`, where the browser has it. */
+type HighlightGlobals = { CSS?: { highlights?: HighlightRegistryLike }; Highlight?: new () => HighlightLike };
+
 function registry(): HighlightRegistryLike | null {
-  const css = (globalThis as { CSS?: { highlights?: HighlightRegistryLike } }).CSS;
-  return css?.highlights && typeof (globalThis as { Highlight?: unknown }).Highlight === 'function' ? css.highlights : null;
+  const g = globalThis as HighlightGlobals;
+  return g.CSS?.highlights && typeof g.Highlight === 'function' ? g.CSS.highlights : null;
 }
 
 /** True when the browser has the CSS Custom Highlight API. */
@@ -68,6 +79,12 @@ export function supportsHighlights(): boolean {
   return registry() !== null;
 }
 
+/**
+ * Create a highlighter for ranges of text, named for CSS.
+ *
+ * @param name - The highlight name: style it with `::highlight(name)` and `.ar-highlight[data-highlight="name"]`.
+ * @param options - Priority, highlight type, and what to do without the Highlight API.
+ */
 export function highlighter(name: string, options: HighlighterOptions = {}): Highlighter {
   const { priority = 0, fallback = 'mark', type = 'highlight' } = options;
   const registered = registry();
@@ -77,7 +94,7 @@ export function highlighter(name: string, options: HighlighterOptions = {}): Hig
   let rendered: Range[] = [];
 
   if (registered) {
-    const HighlightCtor = (globalThis as unknown as { Highlight: new () => HighlightLike }).Highlight;
+    const HighlightCtor = (globalThis as HighlightGlobals).Highlight!;
     native = new HighlightCtor();
     native.priority = priority;
     native.type = type;

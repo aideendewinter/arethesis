@@ -25,7 +25,9 @@ const BRAND = Symbol('arethesis.html');
 
 /** Markup made by {@link html} or {@link unsafeHtml}. */
 export interface SafeHtml {
+  /** Brand that marks real markup; only {@link html} and {@link unsafeHtml} can set it. */
   readonly [BRAND]: true;
+  /** The markup as a string. */
   toString(): string;
 }
 
@@ -36,6 +38,13 @@ class Markup implements SafeHtml {
     return this.value;
   }
 }
+
+/**
+ * A value you can put in an {@link html} template: text and numbers (escaped),
+ * markup from `html` or `unsafeHtml`, nothing (`null`, `undefined`, `false`),
+ * or a list of these.
+ */
+export type HtmlValue = string | number | bigint | boolean | null | undefined | SafeHtml | readonly HtmlValue[];
 
 /** True for markup made by {@link html} or {@link unsafeHtml}. */
 export function isSafeHtml(value: unknown): value is SafeHtml {
@@ -203,7 +212,7 @@ function contextFor(state: State, attr: string, value: string, tag: string): Con
 
 const cache = new WeakMap<readonly string[], Context[]>();
 
-function render(value: unknown, context: Context & { kind: 'text' | 'attr' }): string {
+function render(value: HtmlValue, context: Context & { kind: 'text' | 'attr' }): string {
   if (value === null || value === undefined || value === false) return '';
   if (Array.isArray(value)) return value.map(v => render(v, context)).join('');
   if (context.kind === 'text') return isSafeHtml(value) ? value.toString() : escapeHtml(value);
@@ -216,7 +225,7 @@ function render(value: unknown, context: Context & { kind: 'text' | 'attr' }): s
 }
 
 /** Build markup from a template, escaping every value. */
-export function html(strings: TemplateStringsArray, ...values: unknown[]): SafeHtml {
+export function html(strings: TemplateStringsArray, ...values: HtmlValue[]): SafeHtml {
   let contexts = cache.get(strings);
   if (!contexts) {
     contexts = scan(strings);

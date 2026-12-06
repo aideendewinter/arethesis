@@ -23,11 +23,20 @@ export const COMPONENT_METADATA = Symbol.for('arethesis.componentMetadata');
 
 type Ctor = CustomElementConstructor;
 
+/**
+ * Register a custom element class and its template. Use it as a decorator
+ * (legacy or standard) or call the returned function with the class.
+ * Registering a tag that is already defined is skipped.
+ *
+ * @param options - The tag name and template source.
+ * @returns A class decorator that returns the class unchanged.
+ * @throws If `tag` is not a valid custom element name.
+ */
 export function defineComponent(options: DefineComponentOptions) {
   if (!/^[a-z][a-z0-9._]*-[a-z0-9._-]*$/.test(options.tag)) {
     throw new Error(`Invalid custom element name "${options.tag}": use lowercase letters and a hyphen.`);
   }
-  return function <T extends Ctor>(constructor: T, _context?: unknown): T {
+  return function <T extends Ctor>(constructor: T, _context?: Pick<ClassDecoratorContext, 'kind'>): T {
     const metadata: ComponentMetadata = { ...options };
     if (options.html !== undefined) {
       metadata.templateKey = `inline:${options.tag}`;
@@ -42,6 +51,6 @@ export function defineComponent(options: DefineComponentOptions) {
 }
 
 /** Metadata set by `defineComponent`, if any. */
-export function getComponentMetadata(constructor: Ctor | (abstract new (...args: never[]) => unknown) | object): ComponentMetadata | undefined {
-  return (constructor as unknown as Record<symbol, ComponentMetadata | undefined>)[COMPONENT_METADATA];
+export function getComponentMetadata(constructor: object): ComponentMetadata | undefined {
+  return (constructor as { [COMPONENT_METADATA]?: ComponentMetadata })[COMPONENT_METADATA];
 }

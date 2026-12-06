@@ -7,10 +7,16 @@
  * @module mixins/draggable
  */
 
-import type { DraggableOptions, DragDetail, MixinInstance } from './types';
+import type { DraggableInstance, DraggableOptions, DragDetail } from './types';
 import { emit, readTranslate } from './utils';
 
-export function draggableMixin(element: HTMLElement, options: DraggableOptions = {}): MixinInstance {
+/**
+ * Make an element draggable. Returns an instance with `position()` and `reset()`.
+ *
+ * @param element - The element to move (with a CSS transform).
+ * @param options - See {@link DraggableOptions}.
+ */
+export function draggableMixin(element: HTMLElement, options: DraggableOptions = {}): DraggableInstance {
   const { axis = 'both', grid, keyboardStep = 10 } = options;
   const controller = new AbortController();
   const { signal } = controller;
@@ -124,7 +130,7 @@ export function draggableMixin(element: HTMLElement, options: DraggableOptions =
   return {
     name: 'draggable',
     element,
-    options: options as Record<string, unknown>,
+    options,
     /** Current total offset. */
     position: () => ({ ...offset }),
     /** Move back to the original position. */

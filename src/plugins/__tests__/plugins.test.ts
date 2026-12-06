@@ -3,6 +3,8 @@ import { Arethesis } from '../../core/arethesis';
 import { mixinRegistry } from '../../mixins/registry';
 import { registerBuiltInPlugin } from '../plugin-manager';
 import type { ArethesisPlugin } from '../types';
+import type { DataValue } from '../../utils/values';
+import type { RuleParams } from '../../binding/types';
 import { flush, mockFetch, type RouteHandler } from '../../../test/helpers';
 
 afterEach(() => vi.useRealTimers());
@@ -91,7 +93,7 @@ describe('PluginManager', () => {
 describe('date-utils', () => {
   const { app } = appWith();
   app.use('date-utils');
-  const v = (type: string, value: unknown, params?: Record<string, unknown>) => app.validation.validateFieldSync('d', value, { rules: [{ type, params }] });
+  const v = (type: string, value: DataValue, params?: RuleParams) => app.validation.validateFieldSync('d', value, { rules: [{ type, params }] });
   const iso = (offsetDays: number) => {
     const d = new Date();
     d.setDate(d.getDate() + offsetDays);
@@ -190,7 +192,7 @@ describe('async-validators', () => {
       return { status: 503 };
     });
     app.use('async-validators', { debounce: 0, failOpen: false });
-    const check = (type: string, value: unknown, params: Record<string, unknown> = {}) => app.validation.validateField('f', value, { rules: [{ type, params }] });
+    const check = (type: string, value: DataValue, params: RuleParams = {}) => app.validation.validateField('f', value, { rules: [{ type, params }] });
     expect((await check('uniqueField', 'dup', { endpoint: '/unique', field: 'email', excludeId: 3 }))?.message).toBe('This email is already in use');
     expect(await check('uniqueField', 'fresh', { endpoint: '/unique', field: 'email' })).toBeNull();
     expect(await check('uniqueField', '')).toBeNull();
@@ -304,13 +306,94 @@ describe('rich-text', () => {
   it('provides rich-text validators', () => {
     const { app } = appWith();
     app.use('rich-text');
-    const v = (type: string, value: unknown, params?: Record<string, unknown>) => app.validation.validateFieldSync('b', value, { rules: [{ type, params }] });
+    const v = (type: string, value: DataValue, params?: RuleParams) => app.validation.validateFieldSync('b', value, { rules: [{ type, params }] });
     expect(v('richTextMinLength', '<p>abc</p>', { min: 5 })?.message).toBe('Write at least 5 characters');
     expect(v('richTextMinLength', '<p>abcdef</p>', { min: 5 })).toBeNull();
     expect(v('richTextMinLength', '')).toBeNull();
     expect(v('richTextMaxLength', '<p>abcdef</p>', { max: 3 })).not.toBeNull();
     expect(v('noEmptyParagraphs', '<p>a</p><p><br></p>')).not.toBeNull();
     expect(v('noEmptyParagraphs', '<p>a</p>')).toBeNull();
+  });
+});
+
+describe('regressions', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
+  it('runs the destroy hook of a plugin replaced with override', () => {
+    const { app } = appWith();
+    const first = vi.fn();
+    const second = vi.fn();
+    app.use({ name: 'swap', destroy: first });
+    app.use({ name: 'swap', destroy: second }, undefined, { override: true });
+    expect(first).toHaveBeenCalledWith(app);
+    expect(second).not.toHaveBeenCalled();
+    app.destroy();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('async checks of same-named fields in different forms do not cancel each other', async () => {
+    vi.useFakeTimers();
+    const { app, fetch } = appWith(url => ({ body: { available: url.searchParams.get('username') !== 'taken' } }));
+    app.use('async-validators', { debounce: 100 });
+    const rules = { rules: [{ type: 'usernameAvailable' }] };
+    // Two forms, each with its own per-field signal, as the binder passes.
+    const formA = app.validation.validateField('username', 'taken', rules, {}, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(50);
+    const formB = app.validation.validateField('username', 'free-name', rules, {}, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await formA)?.message).toBe('That username is taken');
+    expect(await formB).toBeNull();
+    expect(fetch.calls).toHaveLength(2);
+    // The signal still cancels a superseded check in the same field.
+    const run = new AbortController();
+    const stale = app.validation.validateField('username', 'taken', rules, {}, run.signal);
+    run.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await stale).toBeNull();
+    expect(fetch.calls).toHaveLength(2);
+  });
+
+  it('rich-text on a textarea fires rich-text:change on the textarea', () => {
+    const { app } = appWith();
+    app.use('rich-text');
+    (document as unknown as { execCommand: unknown }).execCommand = vi.fn(() => true);
+    const form = document.body.appendChild(document.createElement('form'));
+    const ta = form.appendChild(document.createElement('textarea'));
+    const onTextarea = vi.fn();
+    const onForm = vi.fn();
+    ta.addEventListener('rich-text:change', e => onTextarea((e as CustomEvent).detail));
+    form.addEventListener('rich-text:change', onForm);
+    const m = mixinRegistry.apply(ta, 'rich-text')!;
+    (m.setHTML as (h: string) => void)('<p>hi</p>');
+    expect(onTextarea).toHaveBeenCalledWith({ html: '<p>hi</p>', text: 'hi' });
+    expect(onForm).toHaveBeenCalledTimes(1);
+    m.destroy();
+  });
+
+  it('rich-text list shortcuts follow the toolbar, titles show platform keys, destroy restores the host', () => {
+    const { app } = appWith();
+    app.use('rich-text');
+    const exec = vi.fn(() => true);
+    (document as unknown as { execCommand: unknown }).execCommand = exec;
+    vi.stubGlobal('navigator', { ...navigator, platform: 'MacIntel', userAgentData: undefined });
+    const host = document.body.appendChild(document.createElement('div'));
+    host.setAttribute('aria-label', 'Original');
+    const m = mixinRegistry.apply(host, 'rich-text', { toolbar: ['bold'], label: 'Bio', placeholder: 'Write…' })!;
+    expect(document.querySelector<HTMLButtonElement>('[data-command=bold]')!.title).toBe('Bold (⌘B)');
+    key(host, '7', { ctrlKey: true, shiftKey: true });
+    key(host, '8', { metaKey: true, shiftKey: true });
+    expect(exec).not.toHaveBeenCalledWith('insertOrderedList', false, undefined);
+    expect(exec).not.toHaveBeenCalledWith('insertUnorderedList', false, undefined);
+    expect(host.getAttribute('aria-label')).toBe('Bio');
+    m.destroy();
+    vi.unstubAllGlobals();
+    expect(host.getAttribute('aria-label')).toBe('Original');
+    expect(host.hasAttribute('data-placeholder')).toBe(false);
+    expect(host.hasAttribute('id')).toBe(false);
   });
 });
 

@@ -1,7 +1,7 @@
 /**
  * Built-in mixins. Call `registerBuiltInMixins()` to use them by name; `import 'arethesis'` does.
  *
- * @module mixins
+ * @module arethesis/mixins
  */
 
 import { mixinRegistry } from './registry';

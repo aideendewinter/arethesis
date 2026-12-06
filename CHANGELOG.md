@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- **The `'submit'` validation trigger.** With `validateOn: ['submit']`, submitting the bound `<form>` (or the form around the bound element) validates every field, sync and async rules alike. An invalid submit is blocked and shows its errors and the summary; a valid one is sent once. Your submit handlers only see valid submits.
+- **Typed mixins.** `applyMixin`, `mixinRegistry.get`, `useMixin` and every `*Mixin` function return typed instances (`TooltipInstance`, `ListboxInstance`, `RichTextInstance`…) with typed options, so `instance.open()` needs no cast. Add your own mixins to the `BuiltInMixins` interface by declaration merging. Mixin events are typed too: `addEventListener('sortable:end', e => e.detail)` knows the detail, through `MixinEventMap`.
+- **Value types** for data you haven't described: `JsonValue`, `JsonObject` and `JsonPrimitive` for data on the wire, `DataValue` and `DataRecord` for store objects and form values. Every generic in the API defaults to one of them.
+- Event detail types for every element and mixin event (`DataTableSaveDetail`, `ComboboxEvents`, `SortMoveDetail`…), typed collaboration messages (`CollabPayloads` and one type per message), `MessageEnvelope`, `RequestBody`, `RawBody`, `ResponseData`, `ListFilters`, `HtmlValue`, `PrefsSchema`, `PluginOptions`, `FormulaNode`, `EvalContext`, the kanban request types, `ResolvedTypeConfig`, `FormValueElement` and `Listener`.
+- **Documentation site**: the guides are published with the examples at <https://aideendewinter.github.io/arethesis/docs/>, with search (Ctrl/Cmd+K), and the TypeDoc API reference at `/api/`, organized by import path. New guides: Installation (every package manager and platform, TypeScript, decorators, CDN use), Configuration, Collaboration, Utilities, Theming, and one page per kit element. Every guide ends with a complete API reference, and every public export has TSDoc.
+- `CollabSession` `reset` event, fired when local edits had to be discarded (a rejected edit, or a reconnect the server couldn't replay), with the previous local text.
+- `CollabManager.closeAll()`, and a `close` event on `CollabSession`. `app.destroy()` now closes the sessions opened through `app.collab`.
+- Azure Web PubSub cache messages accept `ids`, like SSE.
+- `ValidationEngine.validateFieldSync()` takes `options.async` (`'warn'` by default, `'skip'` or `'pending'`), and `ValidationError` has an optional `pending` flag.
+- `<a-command-palette>` fires `palette:error` (`{ source, error }`) when a source's `search()` fails.
+- The protected `FormAssociatedComponent.parseFormData(state)` hook, for restoring `FormData` state.
+- Exports: the `OptimisticEvents` and `MarkdownCommand` types.
+
+### Changed
+
+- **No more `unknown` in the API.** Return values, properties, callback arguments and event details all have real types: concrete ones where the shape is known, and generics (defaulting to `JsonValue` or `DataRecord`) where you choose it, as in `store.get<Person>()`, `app.fetch<Person>()`, `DataTableConfig<Row>`, `Combobox<T>`, `Tree<T>`, `Calendar<T>`, `KanbanConfig<T>`, `SSEManager.on<T>()` and `WebSocketManager.subscribe<M>()`. `unknown` remains only on parameters that accept any value and check it (`escapeHtml`, `sanitizeUrl`, `deepEqual`, type guards). Data typed with your own `interface`s works everywhere you pass data in.
+- Type changes that can need edits in TypeScript code: `MixinInstance` has no index signature (use the mixin's instance type); `CollabMessage` is a union, so check `type` before reading `payload`; `Emitter`, `CollabEvents` and the app's events reject unknown event names; `html` values must be `HtmlValue`s; `definePrefs` migrations take and return a `JsonObject`; combobox search functions return `string`s, options or objects; `ChartRow` series values are `number | string | Date | null | undefined`; casting `StoredObject` data straight to an `interface` needs the generic (`store.get<Person>()`) instead.
+- **Formulas follow Excel's precedence:** unary minus binds tighter than `^`, and `^` is left-associative, so `-2^2` is 4 and `2^3^2` is 64. Formulas that relied on the old precedence compute different values.
+- A relative `websocket.url` resolves against `http.baseUrl` (or the page when there's none), with `http`/`https` switched to `ws`/`wss`, like the SSE URL and Azure's `negotiateUrl`. The access token is still only sent to trusted origins.
+- Error details are always `Error`s: `OptimisticEvent.error`, `editable:error`, `infinite-scroll:error`, and the kit's `*:error` events wrap anything else that was thrown, with the original value as `cause`.
+- Real-time: SSE and Azure Web PubSub `upsert` messages are ignored unless `data` is an object; `WebSocketManager.send()` serializes the message when it's called; incoming WebSocket messages with a non-string `channel` are dropped; Azure messages without data have `payload: null`.
+- `dropdown:change`'s `label` is always a string.
+- `app.destroy()` resets the app: `isInitialized` goes back to `false`, `auth`, `persistence`, `sse`, `ws` and `azurePubSub` become `null`, the HTTP client stops sending the old token, and `init()` can run again on the same instance.
+- The rich-text editor fires `rich-text:change` on the element the mixin is applied to (the `<textarea>`, when it's one), not on the generated editor div.
+- Registering a plugin with `{ override: true }` runs the replaced plugin's `destroy` hook.
+- `<a-command-palette>` runs every source's `search()` at once instead of one after another.
+- `deepEqual` only treats JSON-like values as structurally equal: Maps, Files and class instances equal only themselves, a Date equals only a Date, and `{ x: undefined }` no longer equals `{ y: undefined }`. This also stops the binder skipping an update when one File value replaces another.
+- The tooltip element that `aria-describedby` points to is in the document (hidden) from the start.
+
+### Fixed
+
+- `batch: true` endpoints called with a `FormData`, `URLSearchParams` or binary body are sent as normal requests. Before, the body went into the JSON batch as `{}`.
+- `CollabServer` answers malformed `collab:op` and `collab:annotate` messages with `collab:error` instead of throwing, and rejects operations without an integer revision.
+- **Data**
+  - Objects of types with `persist: false` are no longer restored from IndexedDB. Copies saved before the type was switched are deleted during `init()`.
+  - `store.getAll()` marks objects past their TTL as `stale`, like `get()` and `getByType()`.
+  - The result of a custom merge function has `__proto__`, `constructor` and `prototype` keys removed, like the built-in strategies.
+  - `ListViewRegistry.load()` without a loader says to call `setLoader()`, not `init()`.
+- **HTTP**
+  - ListViews from endpoints without cursor pagination no longer report `hasMore` after a full page. Before, `loadMore` refetched the first page.
+  - A timeout while the response body is being read throws `HttpError` with `kind: 'timeout'` and is retried, instead of a raw `AbortError`.
+  - Concurrent GETs to the same URL are only shared when their headers, `auth` setting and `responseType` also match.
+  - Endpoints with `batch: true` honor the `signal` passed to `fetch`, and report failed operations to `http.onError`.
+  - `Retry-After` in HTTP-date form is honored, and sets `HttpError.retryAfter`.
+- **Components and binding**
+  - Binding radio buttons no longer overwrites their `value`: the matching radio is checked, the checked one is read back (or `null`), and the group is validated as one input.
+  - Two-way fields with async validators no longer warn on every keystroke, and no longer write back a value the async rule hasn't confirmed.
+  - A validator returning `''` counts as valid, and an empty failure message falls back to the validator's default.
+  - Live `relative` times added while only older times were watched update on schedule, instead of waiting up to an hour.
+  - `data-hydrate` components keep their server-rendered markup while their object is fetched, instead of showing the `loading` template.
+  - `showErrorSummary` with a selector that matches nothing no longer adds a new summary on every `validate()`.
+  - Multi-select `<a-tree>`, and any `FormAssociatedComponent` whose `serialize()` returns `FormData`, restores its full value on back/forward.
+- **Real-time and collaboration**
+  - A collaboration session no longer gets stuck in `syncing` when the server rejects an edit. It reloads the server's document (firing `reset`) and carries on.
+  - Peers' cursors are placed correctly after reconnecting with unsent edits.
+  - `AzurePubSubManager` retries with backoff when the socket can't be created, instead of staying in `connecting`.
+  - `CollabServer` ignores messages from clients that haven't joined, instead of keeping a record for them.
+- **Mixins**
+  - `infinite-scroll` no longer fires `load`/`loaded` over and over when it has nothing to load from.
+  - `resizable`: the arrow keys on `w`, `n` and corner handles move the edge the way a drag does, and handles report `aria-valuemax` when a maximum is set.
+  - `listbox` throws a clear error when `options` is missing, and `destroy()` restores the element's content and `tabindex`.
+  - `sortable`: in horizontal containers, Up and Down move a held item to the previous or next container of its group.
+  - `dropdown` follows the `<select>` being disabled or enabled later.
+  - Mixin dependencies get the options declared for them in `data-mixin-<dep>-*` attributes.
+  - `selection-menu` removes the `tabindex` it added to the host when destroyed.
+- **Utilities and plugins**
+  - `sanitizeUrl(…, 'image')` no longer rejects raster `data:` images whose data happens to contain "svg". SVG is still rejected, by its declared type.
+  - `Emitter.off(event, listener)` removes a listener added with `once`.
+  - Escape closes `pushLayer` panels even when no `shortcuts()` are registered.
+  - `fuzzyMatch` and `fuzzyFilter` highlight the right characters in text whose length changes when folded (decomposed accents).
+  - `deepMerge(target, undefined)` returns `target`.
+  - Async validators no longer cancel each other between same-named fields in different forms.
+  - Rich text: the list shortcuts only work when the list command is in the toolbar, button tooltips show platform keys (⌘B on a Mac), and `destroy()` restores the host's `aria-label`, `data-placeholder` and `id`.
+- **Component kit**
+  - `<a-data-table>`: Enter or Space on a sortable header sorts, and focus stays on the header.
+  - `<a-sheet>`: Tab and Shift+Tab leave the grid at the end or start of a row instead of trapping focus, and read-only cells can't be changed through the formula bar.
+  - `<a-chart>`: `setSeriesVisible()` updates the legend.
+  - `<a-list>`: a binding config passed to `bindList()` is applied over the one from its templates.
+  - `<a-form>`: an unknown `data-endpoint` emits `submit-error` instead of rejecting `submit()`, and a `data-source` object that wasn't loaded yet fills the form when it arrives.
+  - `<a-flex-view>`: reordering and resizing keep working after it's moved in the DOM.
+  - `<a-kanban>`: boards without an `id` no longer share heading ids or let cards move between boards.
+  - `<a-calendar>` loads a `list` given without `range`, and updates `aria-multiselectable` when `selection` changes.
+  - `<a-presence>` no longer collects names forever when `announce` is off, and lets go of its session while out of the page.
+  - `<a-command-palette>`: a failing `search()` no longer leaves stale results or an unhandled rejection, and a stale `addSource()` remover leaves a replacement source alone.
+  - `<a-tree>`: `*` fires `tree:toggle` for each node it opens, and nested `expanded` keys load the right node when ids overlap across types.
+  - `<a-dialog>` follows changes to `modal` and `closedby` after it's built.
+  - `MarkdownEditor.redo()` fires `input` with `inputType: 'historyRedo'`.
+
 ## 0.3.1
 
 ### Added
