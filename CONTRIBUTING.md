@@ -21,6 +21,8 @@ npx playwright install chromium   # for end-to-end tests
 | `npm run lint` | ESLint |
 | `npm run build` | Build `dist/` |
 | `npm run docs` | Generate the API reference into `docs/api/` |
+| `npm run docs:watch` | Rebuild the documentation pages from `docs/**/*.md` as you edit (run `npm run examples` alongside to view them at `/docs/`) |
+| `npm run site:build` | Build the whole GitHub Pages site (examples, guides and API reference) into `examples/dist/` |
 
 ## Guidelines
 

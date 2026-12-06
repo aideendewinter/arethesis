@@ -26,8 +26,10 @@ const DEMOS: Array<[string, string]> = [
 const LOGO = `<svg class="site-nav__logo" viewBox="0 0 32 32" aria-hidden="true"><circle class="logo__ring" cx="16" cy="16" r="15"/><circle class="logo__field" cx="16" cy="16" r="12.5"/><path class="logo__glyph" d="M10.2 22.5 16 8.6l5.8 13.9M12.4 17.6h7.2M8.6 22.5h3.4M20 22.5h3.4"/></svg>`;
 
 export interface ShellOptions {
-  /** Demo key ('directory', …) or 'home'. */
+  /** Demo key ('directory', …), 'home' or 'docs'. */
   page: string;
+  /** Relative URL of the site root, for pages that aren't one level deep (the docs). */
+  root?: string;
   title?: string;
   description?: string;
   features?: string[];
@@ -39,13 +41,13 @@ export interface ShellOptions {
 
 /** Build the navigation and page intro; returns the main content element. */
 export function mountShell(options: ShellOptions): HTMLElement {
-  const prefix = options.page === 'home' ? './' : '../';
+  const prefix = options.root ?? (options.page === 'home' ? './' : '../');
   const nav = document.createElement('nav');
   nav.className = 'site-nav';
   nav.setAttribute('aria-label', 'Examples');
   nav.innerHTML = `
     <a class="site-nav__brand" href="${prefix}index.html">${LOGO}<span>Arethesis</span></a>
-    <div class="site-nav__links">${DEMOS.map(([key, label]) => `<a href="${prefix}${key}/index.html"${key === options.page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</div>
+    <div class="site-nav__links"><a class="site-nav__docs" href="${prefix}docs/index.html"${options.page === 'docs' ? ' aria-current="page"' : ''}>Docs</a>${DEMOS.map(([key, label]) => `<a href="${prefix}${key}/index.html"${key === options.page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</div>
     <button class="btn btn--ghost site-nav__oracle" type="button" data-palette aria-keyshortcuts="Control+K Meta+K" title="Command palette"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.6 12.6 17 17"/></svg><span class="site-nav__oracle-label">Ask the Oracle</span><kbd aria-hidden="true">${/Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl+'}K</kbd></button>
     ${options.source ? '<button class="btn btn--ghost" type="button" data-source-toggle aria-expanded="false" aria-controls="source-drawer" aria-label="View source"><span class="site-nav__wide" aria-hidden="true">View source</span><span class="site-nav__narrow" aria-hidden="true">Source</span></button>' : ''}
     <a class="icon-button" href="${REPO_URL}" aria-label="Arethesis on GitHub" title="Arethesis on GitHub">${GITHUB_ICON}</a>
@@ -84,12 +86,13 @@ export function mountShell(options: ShellOptions): HTMLElement {
   footer.className = 'site-footer';
   footer.innerHTML = `<div class="site-footer__inner">
     <p class="site-footer__note"></p>
-    <p>Every example runs entirely in your browser, against a mock backend in a SharedWorker. No marble was bleached in the making of this site.</p>
+    <p>${options.page === 'docs' ? 'These guides are rendered with the kit’s own Markdown renderer.' : 'Every example runs entirely in your browser, against a mock backend in a SharedWorker.'} No marble was bleached in the making of this site.</p>
     <p class="site-footer__links">
       <span>Arethesis ${VERSION}</span>
       <a href="${REPO_URL}">GitHub</a>
       <a href="${NPM_URL}">npm</a>
-      <a href="${REPO_URL}/tree/main/docs">Docs</a>
+      <a href="${prefix}docs/index.html">Docs</a>
+      <a href="${prefix}api/index.html">API reference</a>
       <a href="${REPO_URL}/blob/main/CHANGELOG.md">Changelog</a>
       <a href="${REPO_URL}/blob/main/LICENSE">MIT license</a>
     </p></div>`;
@@ -147,6 +150,8 @@ function mountPalette(nav: HTMLElement, prefix: string, options: ShellOptions, t
     label: 'Pages',
     commands: () => [
       { id: 'page:home', title: 'Home: the Stoa', icon: 'Α', keywords: ['gallery', 'examples', 'start'], run: go('index.html') },
+      { id: 'page:docs', title: 'Documentation', icon: '§', keywords: ['guide', 'getting started', 'install', 'api'], run: go('docs/index.html') },
+      { id: 'page:api', title: 'API reference', icon: '§', keywords: ['typedoc', 'reference', 'types'], run: go('api/index.html') },
       ...DEMOS.filter(([key]) => key !== options.page).map(([key, label]): PaletteCommand => ({ id: `page:${key}`, title: label, icon: '→', subtitle: 'Example', run: go(`${key}/index.html`) })),
     ],
   });
@@ -159,7 +164,6 @@ function mountPalette(nav: HTMLElement, prefix: string, options: ShellOptions, t
       { id: 'action:contrast', title: getContrast() === 'more' ? 'Turn off high contrast' : 'Turn on high contrast', icon: '◐', keywords: ['accessibility', 'a11y'], run: toggleContrast },
       ...(options.source ? [{ id: 'action:source', title: 'View this page’s source', icon: '{ }', keywords: ['code', 'main.ts'], run: () => nav.querySelector<HTMLButtonElement>('[data-source-toggle]')!.click() }] : []),
       { id: 'action:github', title: 'Arethesis on GitHub', icon: '↗', keywords: ['repository', 'code'], run: () => window.open(REPO_URL, '_blank', 'noopener') },
-      { id: 'action:docs', title: 'Read the docs', icon: '↗', keywords: ['documentation', 'guide'], run: () => window.open(`${REPO_URL}/tree/main/docs`, '_blank', 'noopener') },
       { id: 'action:npm', title: 'Arethesis on npm', icon: '↗', keywords: ['install', 'package'], run: () => window.open(NPM_URL, '_blank', 'noopener') },
     ],
   });

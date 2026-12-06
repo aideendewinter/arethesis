@@ -1,9 +1,18 @@
 import { defineConfig, type Plugin } from 'vite';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { bootScript, criticalCss, loadTokens, POLYCHROME_RESOLVER_FILE, TOKENS_DIR } from '../scripts/tokens.mjs';
 
 const root = import.meta.dirname;
 const pages = ['directory', 'kanban', 'editor', 'dashboard', 'treasury', 'agora', 'reader', 'signup', 'offline'];
+
+/** The documentation pages that scripts/build-docs.mjs generated into examples/docs/. */
+function docsPages(dir = resolve(root, 'docs')): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? docsPages(join(dir, entry.name)) : entry.name === 'index.html' ? [join(dir, entry.name)] : [],
+  );
+}
 
 /**
  * Paint every page in the right colors from the very first frame, using the
@@ -54,7 +63,11 @@ export default defineConfig({
     outDir: resolve(root, 'dist'),
     emptyOutDir: true,
     rollupOptions: {
-      input: Object.fromEntries([['index', resolve(root, 'index.html')], ...pages.map(p => [p, resolve(root, `${p}/index.html`)])]),
+      input: Object.fromEntries([
+        ['index', resolve(root, 'index.html')],
+        ...pages.map(p => [p, resolve(root, `${p}/index.html`)]),
+        ...docsPages().map(file => [relative(root, file).replace(/\/index\.html$/, '').replace(/[\\/]/g, '-'), file]),
+      ]),
     },
   },
   server: { port: 5173 },

@@ -1,0 +1,131 @@
+/*
+ * The documentation pages: a sidebar of guides, the guide, and "On this
+ * page". The guide itself wears the kit's .ar-prose styles, with a few
+ * additions for code, tables and the API reference sections.
+ */
+
+.page.docs {
+  max-width: 1480px;
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr) 14rem;
+  grid-template-areas: 'sidebar article toc';
+  gap: clamp(1.5rem, 3vw, 3rem);
+  align-items: start;
+}
+
+/* ── Sidebar ────────────────────────────────────────────────────────────── */
+
+.docs-menu { display: none; }
+.docs-sidebar {
+  grid-area: sidebar;
+  position: sticky; top: 5rem;
+  max-height: calc(100vh - 6rem); overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 0.5rem; scrollbar-width: thin;
+}
+.docs-sidebar section + section { margin-top: 1.4rem; }
+.docs-sidebar h2 {
+  margin: 0 0 0.4rem; font: 700 0.72rem/1.2 var(--ar-font); letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--ar-text-muted);
+}
+.docs-sidebar ul, .docs-toc ul { list-style: none; margin: 0; padding: 0; }
+.docs-sidebar a {
+  display: block; padding: 0.3rem 0.6rem; margin-left: -0.6rem;
+  border-left: 3px solid transparent; border-radius: 0 var(--ar-radius-sm) var(--ar-radius-sm) 0;
+  color: var(--ar-text); text-decoration: none; font-size: 0.92rem; line-height: 1.35;
+}
+.docs-sidebar a:hover { background: var(--ar-surface); }
+.docs-sidebar a[aria-current='page'] { border-left-color: var(--ar-accent-2); background: var(--ar-surface); font-weight: 650; }
+
+/* ── The guide ──────────────────────────────────────────────────────────── */
+
+.docs-article { grid-area: article; min-width: 0; max-width: 52rem; }
+.docs-content h1 { font-size: clamp(1.8rem, 3.2vw, 2.4rem); margin-bottom: 0.8rem; }
+.docs-content h1::after { content: ''; display: block; width: 4.5rem; height: 3px; margin-top: 0.6rem; background: var(--ar-accent-2); }
+.docs-content h2 { margin-top: 2.2em; }
+.docs-content h2, .docs-content h3, .docs-content h4 { position: relative; scroll-margin-top: 5.5rem; }
+.docs-content h3 { margin-top: 1.8em; }
+/* API reference entries are often code names: show them as code. */
+.docs-content h3 > code { font-size: 0.95em; background: none; padding: 0; }
+.docs-anchor {
+  margin-left: 0.4em; color: var(--ar-text-muted); text-decoration: none; font-weight: 400;
+  opacity: 0; transition: opacity 0.1s;
+}
+.docs-content :is(h2, h3, h4):hover .docs-anchor, .docs-anchor:focus { opacity: 1; }
+.docs-content a { overflow-wrap: anywhere; }
+.docs-content li + li { margin-top: 0.25em; }
+
+/* Code blocks, with a language label and a copy button. */
+.docs-code { position: relative; margin: 0 0 1em; }
+.docs-code pre { margin: 0; font: 0.84rem/1.6 var(--ar-font-mono); tab-size: 2; }
+.docs-code[data-lang]::before {
+  content: attr(data-lang); position: absolute; top: 0.35rem; right: 4.6rem;
+  font: 0.7rem var(--ar-font-mono); color: var(--ar-text-muted); text-transform: lowercase; pointer-events: none;
+}
+.docs-copy {
+  position: absolute; top: 0.3rem; right: 0.35rem;
+  padding: 0.15rem 0.55rem; font-size: 0.75rem; border-radius: var(--ar-radius-sm);
+  border: 1px solid var(--ar-border); background: var(--ar-bg); color: var(--ar-text-muted); cursor: pointer;
+  opacity: 0; transition: opacity 0.1s;
+}
+.docs-code:hover .docs-copy, .docs-copy:focus-visible { opacity: 1; }
+@media (hover: none) { .docs-copy { opacity: 1; } }
+.tok-t { color: var(--ar-accent); }
+.tok-a, .tok-d { color: var(--ex-tok-number); }
+
+/* Wide tables scroll sideways instead of widening the page. */
+.docs-table { overflow-x: auto; margin: 0 0 1.1em; }
+.docs-table table { margin: 0; min-width: 100%; }
+.docs-table th { background: var(--ar-surface); white-space: nowrap; }
+.docs-table td { vertical-align: top; }
+/* Names stay on one line; types and descriptions wrap, so the table fits. */
+.docs-table td:first-child code { white-space: nowrap; }
+.docs-table td code { overflow-wrap: anywhere; }
+.docs-table td:not(:first-child) { min-width: 8rem; }
+
+.docs-edit { margin: 3rem 0 0; font-size: 0.85rem; color: var(--ar-text-muted); }
+.docs-pager { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1.25rem; }
+.docs-pager a {
+  display: grid; gap: 0.15rem; padding: 0.8rem 1rem;
+  border: 1px solid var(--ar-border); border-radius: var(--ar-radius);
+  color: var(--ar-text); text-decoration: none; font-weight: 600;
+}
+.docs-pager a span { font-size: 0.75rem; font-weight: 400; color: var(--ar-text-muted); }
+.docs-pager a:hover { border-color: var(--ar-accent-2); background: var(--ar-surface); }
+.docs-pager__next { text-align: right; }
+
+/* ── On this page ───────────────────────────────────────────────────────── */
+
+.docs-toc {
+  grid-area: toc;
+  position: sticky; top: 5rem;
+  max-height: calc(100vh - 6rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  font-size: 0.84rem;
+}
+.docs-toc h2 { margin: 0 0 0.5rem; font: 700 0.72rem/1.2 var(--ar-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ar-text-muted); }
+.docs-toc a { display: block; padding: 0.2rem 0 0.2rem 0.7rem; border-left: 2px solid var(--ar-border); color: var(--ar-text-muted); text-decoration: none; line-height: 1.35; }
+.docs-toc .docs-toc__h3 a { padding-left: 1.5rem; font-size: 0.8rem; }
+.docs-toc a:hover { color: var(--ar-text); }
+.docs-toc a[aria-current='location'] { color: var(--ar-text); border-left-color: var(--ar-accent-2); font-weight: 600; }
+
+/* ── Narrower screens ───────────────────────────────────────────────────── */
+
+@media (max-width: 1200px) {
+  .page.docs { grid-template-columns: 15rem minmax(0, 1fr); grid-template-areas: 'sidebar article'; }
+  .docs-toc { display: none; }
+}
+@media (max-width: 900px) {
+  .page.docs { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'menu' 'article'; gap: 1rem; }
+  .docs-menu { display: inline-flex; grid-area: menu; justify-self: start; }
+  .docs-sidebar {
+    grid-area: auto; position: fixed; z-index: 60; inset: 0 auto 0 0; top: 0;
+    width: min(20rem, 85vw); max-height: none; padding: 1.25rem 1rem 2rem 1.5rem;
+    background: var(--ar-bg); border-right: 3px solid var(--ar-accent-2); box-shadow: var(--ar-shadow-lg);
+    transform: translateX(-105%); visibility: hidden; transition: transform 0.2s ease, visibility 0.2s;
+  }
+  .docs-sidebar[data-open] { transform: none; visibility: visible; }
+}
+@media (prefers-reduced-motion: reduce) { .docs-sidebar { transition: none; } }
+@media print {
+  .site-nav, .docs-sidebar, .docs-toc, .docs-menu, .docs-pager, .docs-copy, .site-footer { display: none !important; }
+  .page.docs { display: block; }
+}

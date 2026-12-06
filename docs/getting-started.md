@@ -6,7 +6,7 @@
 npm install arethesis
 ```
 
-Arethesis ships as ES modules with TypeScript types. It has no runtime dependencies.
+Arethesis ships as ES modules with TypeScript types. It has no runtime dependencies. For pnpm, yarn, bun or Deno, setting up Node on Windows, macOS or Linux, TypeScript and decorator settings, or loading it from a CDN without a bundler, see [Installation](installation.md).
 
 ## Import only what you use
 
@@ -33,7 +33,7 @@ await getArethesis().use(richTextPlugin()).init({ http: { baseUrl: '/api' } });
 
 With `arethesis/core`, `init()` throws if you pass `sse`, `websocket` or `azurePubSub` without importing `arethesis/realtime`, and names the import.
 
-Without a bundler, use the minified files in `arethesis/cdn/`: `arethesis.min.js` and `components.min.js`, which share their chunks.
+Without a bundler, use the minified files in `arethesis/cdn/`: `arethesis.min.js` and `components.min.js`, which share their chunks. [Installation](installation.md#use-it-without-a-bundler) shows an import map for them.
 
 ## Initialize once per page
 
@@ -127,6 +127,10 @@ With the component kit you can render a paginated, live-updating list without wr
 ## Next steps
 
 - [Core concepts](concepts.md) explains the store, list views and components.
+- [Configuration](configuration.md) lists every `init()` option and everything on the app object.
+- [Data](data.md) covers the store, list views, optimistic updates and offline persistence.
 - [HTTP](http.md) covers endpoints, mapping, pagination and auth.
-- [Components](components.md) covers lists, events, templates and islands.
-- [Text, settings and keyboard](text-and-input.md) covers escaping templates, saved settings, highlights and shortcuts.
+- [Components](components.md) covers lists, events, templates and islands, and [Binding](binding.md) covers display types and validation.
+- [Real-time](realtime.md) and [Collaboration](collaboration.md) cover live updates and co-editing.
+- [The component kit](component-kit.md) has ready-made tables, sheets, charts, forms and more.
+- The [API reference](api/) lists every export.
