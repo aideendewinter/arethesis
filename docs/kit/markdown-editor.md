@@ -27,10 +27,12 @@ Without a `<textarea>` child, the element logs an error and does nothing. A text
 - **Highlighting** in a layer behind the textarea's transparent text, re-done only for the lines that change. Use a monospaced font (the default) so the layers line up.
 - **Line numbers** that follow soft-wrapped lines, and the current line highlighted.
 - **A toolbar** for bold, italic, strikethrough, inline code, headings, quotes, bulleted, numbered and task lists, links and code blocks, plus find, and the Write, Split and Preview views.
-- **A live preview**, sanitized, beside or instead of the source, kept scrolled to the same place as the source in split view. It updates 120 ms after you stop typing.
+- **A live preview**, sanitized, beside or instead of the source, kept scrolled to the same place as the source in split view. It updates 120 ms after you stop typing, and you can [render it yourself](#your-own-preview).
 - **Find and replace** with Ctrl/Cmd+F. "Replace all" is one edit, so one undo.
 - **Undo and redo** of your own edits. Under a `CollabSession`, other people's edits are never undone: the editor follows them through the textarea's `collab:apply` event and adjusts its history.
 - **Marks** that highlight ranges, such as comments.
+- **Room for your own:** [toolbar commands](#your-own-commands), [uploads](#uploads) of pasted and dropped files, and [suggestions at the caret](#mentions-and-smileys).
+- **A character counter**, when there's a [`maxlength`](#a-character-limit).
 
 ## Layouts
 
@@ -62,6 +64,102 @@ While typing:
 editor.format('bold');
 editor.replaceRange(0, 0, '# Title\n\n');
 ```
+
+## Your own commands
+
+`addCommand()` puts a button in the toolbar, with the same keyboard support as the others:
+
+```ts
+editor.addCommand({
+  id: 'spoiler',
+  label: 'Spoiler',
+  icon: '<svg viewBox="0 0 20 20">…</svg>', // trusted markup, or a glyph such as '☺'
+  shortcut: 'Mod+Shift+S',
+  after: 'quote',
+  run: ed => ed.wrapSelection(':::spoiler\n', '\n:::', { block: true }),
+});
+editor.removeCommand('task');
+```
+
+- You can call it before or after the element is connected.
+- A command with the id of an existing one replaces it, built in or not. Replacing or removing `bold`, `italic` or `link` frees its shortcut too.
+- The shortcut works while focus is in the editor, and is listed in [shortcut help](../text-and-input.md) under "Editor". Find, undo and redo keep their keys.
+- `run` can do anything: open a picker, then call `insertText()` when something is picked. The textarea remembers its selection.
+
+Two methods do most of what commands need, and each call is one undo step:
+
+```ts
+editor.wrapSelection('||');                                        // ||selected||, or off again
+editor.wrapSelection(':::spoiler\n', '\n:::', { block: true });    // around the selected lines
+editor.insertText('🙂');                                            // at the caret
+editor.insertText('[title](url)', { select: [1, 6] });             // and select "title"
+```
+
+## Your own preview
+
+If your server knows syntax that `renderMarkdown()` doesn't, let it render the preview:
+
+```ts
+editor.previewRenderer = async (source, { signal }) => {
+  const response = await fetch('/preview', { method: 'POST', body: JSON.stringify({ body: source }), signal });
+  if (!response.ok) throw new Error(`Preview failed: ${response.status}`);
+  return (await response.json()).html;
+};
+editor.previewDebounce = 400;
+editor.previewSanitize = { preset: 'ugc', allowedAttributes: { '*': ['data-*'] } };
+```
+
+- The HTML goes through [`sanitizeHtml`](../utilities.md#sanitizing-html-and-urls) with `previewSanitize`.
+- An edit aborts the render before it.
+- If rendering fails, the last good preview stays, with a small "Preview unavailable" note, and the error is logged as a warning. The next edit tries again.
+- In the split layout, the preview scrolls with the source if its blocks have `data-line` attributes (the 0-based source line) and `previewSanitize` keeps them.
+
+## Uploads
+
+Set `onFiles` to take the files people paste, or drop on the source:
+
+```ts
+editor.onFiles = async (files, { insertPlaceholder }) => {
+  for (const file of files) {
+    const placeholder = insertPlaceholder(`![Uploading ${file.name}…]()`);
+    try {
+      placeholder.replace(`![${file.name}](attachment:${(await upload(file)).id})`);
+    } catch {
+      placeholder.remove();
+      throw new Error(`Couldn’t upload ${file.name}`);
+    }
+  }
+};
+editor.on('editor:error', ({ error }) => toast(error.message, 'error'));
+```
+
+- A placeholder is followed through every edit, yours and other people's, even inside its text. Replacing it doesn't move the caret.
+- If someone deletes it meanwhile, `replace()` changes nothing and returns `false`.
+- Undo takes out the finished image in one step. It never brings a placeholder back.
+- The first placeholder goes at the caret, and each later one from the same call on the line after the one before.
+- What `onFiles` throws is fired as `editor:error`.
+- Pasted text wins over a pasted picture of it, which office apps put on the clipboard too.
+
+For an Attach button, give the files from an `<input type="file">` to `addFiles()`:
+
+```ts
+editor.addCommand({ id: 'attach', label: 'Attach', icon: '📎', run: () => fileInput.click() });
+fileInput.addEventListener('change', () => editor.addFiles(fileInput.files ?? []));
+```
+
+## Mentions and smileys
+
+The [`caret-complete`](../mixins.md#caret-complete) mixin works on the editor's textarea:
+
+```ts
+caretCompleteMixin(editor.textarea!, { triggers: [{ trigger: '@', source: searchHandles }] });
+```
+
+## A character limit
+
+With a `maxlength` on the textarea, or on the editor (which passes it on), a counter such as "1,204 / 60,000" appears under the editor. It turns into a warning from 90% of the limit, and screen readers are then told the count when typing pauses.
+
+The browser stops people from typing past the limit, but not your code: `insertText()`, toolbar commands and placeholders can exceed it, and the counter then turns red. Check the length on the server.
 
 ## Marks
 
@@ -204,6 +302,7 @@ The `<a-markdown-editor>` element. Exported from `arethesis/components/markdown-
 | Attribute | Default | Description |
 | --- | --- | --- |
 | `layout` | `split` | `split`, `write` or `preview`. Can change at any time |
+| `maxlength` | | Passed on to the textarea, which shows the counter. Can change at any time |
 
 #### Properties
 
@@ -214,12 +313,21 @@ The `<a-markdown-editor>` element. Exported from `arethesis/components/markdown-
 | `layout` | `MarkdownLayout` | The current view; setting it sets the attribute |
 | `outline` | `OutlineEntry[]` (read-only) | The document's headings |
 | `annotations` | `MarkdownMark[]` | Ranges to highlight. Marks with `to` before `from` are dropped |
+| `onFiles` | `MarkdownFilesHandler \| null` | Takes pasted and dropped files. Default `null`: the browser handles them |
+| `previewRenderer` | `MarkdownPreviewRenderer \| null` | Renders the preview. Default `null`: `renderMarkdown()` |
+| `previewDebounce` | `number` | How long after an edit the preview updates, in ms. Default 120 |
+| `previewSanitize` | `SanitizeOptions \| undefined` | What's kept of `previewRenderer`'s HTML. Default: the `sanitizeHtml` defaults |
 
 #### Methods
 
 | Member | Type | Description |
 | --- | --- | --- |
 | `format(command)` | `(command: MarkdownCommand) => void` | Apply a toolbar command to the selection |
+| `addCommand(command)` | `(command: MarkdownCustomCommand) => void` | Add a toolbar button, or replace the one with the same id |
+| `removeCommand(id)` | `(id: string) => boolean` | Remove a toolbar button and its shortcut. Returns whether it was there. `format()` still works |
+| `wrapSelection(before, after?, options?)` | `(before: string, after?: string, options?: { block?: boolean; placeholder?: string }) => void` | Put text around the selection, or take it away if it's there. `after` defaults to `before`. `block` wraps whole lines. `placeholder` stands in for an empty selection: `'text'`, or nothing with `block` |
+| `insertText(text, options?)` | `(text: string, options?: { select?: boolean \| [number, number] }) => void` | Insert at the caret, in place of the selection. `select` selects the text, or part of it |
+| `addFiles(files)` | `(files: Iterable<File>) => Promise<void>` | Give files to `onFiles`, as if pasted |
 | `replaceRange(from, to, text, select?)` | `(from: number, to: number, text: string, select?: [number, number]) => void` | Replace a range as a user edit (it fires `input` and is undoable), then select `select`. Does nothing on a read-only textarea |
 | `undo()` | `() => boolean` | Undo your last edit. Returns whether there was one. The textarea's `input` event has `inputType: 'historyUndo'` |
 | `redo()` | `() => boolean` | Redo your last undone edit. Returns whether there was one. The `input` event has `inputType: 'historyRedo'` |
@@ -238,6 +346,7 @@ The `<a-markdown-editor>` element. Exported from `arethesis/components/markdown-
 | `markdown:selection` | `{ from: number, to: number }` | The selection or caret moved |
 | `markdown:outline` | `OutlineEntry[]` | The headings changed (and once on connect) |
 | `markdown:layout` | `{ layout: MarkdownLayout }` | The layout was applied, on connect and on every change |
+| `editor:error` | `{ error: Error }` | `onFiles` failed |
 
 ### MarkdownEditorEvents
 
@@ -246,6 +355,7 @@ interface MarkdownEditorEvents {
   'markdown:selection': { from: number; to: number };
   'markdown:outline': OutlineEntry[];
   'markdown:layout': { layout: MarkdownLayout };
+  'editor:error': { error: Error };
 }
 ```
 
@@ -257,7 +367,56 @@ The element's events, by name, with their `detail`. Exported as a type from `are
 type MarkdownCommand = 'bold' | 'italic' | 'strike' | 'code' | 'heading' | 'quote' | 'bullet' | 'numbered' | 'task' | 'link' | 'codeblock';
 ```
 
-A formatting command for `format()`, one for each toolbar button. Exported as a type from `arethesis/components`.
+A formatting command for `format()`, one for each built-in toolbar button. Exported as a type from `arethesis/components`.
+
+### MarkdownCustomCommand
+
+```ts
+interface MarkdownCustomCommand {
+  id: string;
+  label: string;
+  icon?: string;
+  shortcut?: string;
+  after?: string;
+  run(editor: MarkdownEditor): void | Promise<void>;
+}
+```
+
+A command for `addCommand()`. Exported as a type from `arethesis/components`.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | | Its id |
+| `label` | `string` | | Its accessible name and tooltip |
+| `icon` | `string` | the label | Trusted markup, or a text glyph. Never build it from user input |
+| `shortcut` | `string` | none | Such as `'Mod+Shift+S'` |
+| `after` | `string` | the end | The id of the command to put it right after |
+| `run` | `(editor: MarkdownEditor) => void \| Promise<void>` | | Called when it's pressed, unless the textarea is read-only |
+
+### MarkdownPreviewRenderer
+
+```ts
+type MarkdownPreviewRenderer = (source: string, context: { signal: AbortSignal }) => string | Promise<string>;
+```
+
+Returns the preview's HTML. Exported as a type from `arethesis/components`.
+
+### MarkdownFilesHandler, MarkdownFilesContext, MarkdownPlaceholder
+
+```ts
+type MarkdownFilesHandler = (files: File[], context: MarkdownFilesContext) => void | Promise<void>;
+
+interface MarkdownFilesContext {
+  insertPlaceholder(text: string): MarkdownPlaceholder;
+}
+
+interface MarkdownPlaceholder {
+  replace(text: string): boolean;
+  remove(): void;
+}
+```
+
+For `onFiles`. See [Uploads](#uploads). Exported as types from `arethesis/components`.
 
 ### MarkdownLayout
 

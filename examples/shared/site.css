@@ -388,6 +388,16 @@ agora-feed { display: block; }
 .reply-form textarea:focus { outline: none; border-color: var(--ar-accent); box-shadow: var(--ar-focus); }
 .agora-more { text-align: center; margin: 1rem 0; }
 
+/* Forum */
+.forum-layout { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 1.5rem; align-items: start; }
+@media (max-width: 960px) { .forum-layout { grid-template-columns: minmax(0, 1fr); } }
+.forum-main, .forum-side, .forum-posts { display: grid; gap: 1.25rem; min-width: 0; }
+.forum-main h2, .forum-side h2, .forum-posts h3 { margin: 0 0 0.5rem; }
+.forum-posts { margin: 0.75rem 0 1rem; }
+.forum-posts p { margin: 0; }
+.forum-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
+.forum-reply .ar-md { --ar-md-height: 18rem; }
+
 /* Dashboard */
 stat-card { display: block; }
 .stat__label { display: none; }

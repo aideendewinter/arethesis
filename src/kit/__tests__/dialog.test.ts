@@ -146,3 +146,26 @@ describe('confirm()', () => {
     expect(await answer).toBe(false);
   });
 });
+
+describe('confirm({ acknowledge })', () => {
+  beforeEach(() => void getArethesis());
+  afterEach(() => Arethesis.resetInstance());
+
+  it('enables Confirm once the checkbox is ticked', async () => {
+    const result = confirm({ title: 'Claim this handle?', acknowledge: 'I understand my posts are public' });
+    await flush();
+    const dialog = document.querySelector('dialog')!;
+    const box = dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    const ok = dialog.querySelector<HTMLButtonElement>('button[value=confirm]')!;
+    expect(box.closest('label')!.textContent).toContain('I understand my posts are public');
+    expect(box.closest('form')).toBeNull();
+    expect(document.activeElement).toBe(box);
+    expect(ok.disabled).toBe(true);
+    box.click();
+    expect(ok.disabled).toBe(false);
+    box.click();
+    expect(ok.disabled).toBe(true);
+    document.querySelector<Dialog>('a-dialog')!.close('cancel');
+    expect(await result).toBe(false);
+  });
+});

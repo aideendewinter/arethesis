@@ -67,3 +67,24 @@ test('a context menu opens from the keyboard, is on top, and returns focus when 
   await expect(card).toBeFocused();
   void errors;
 });
+
+test('caret suggestions stay with the caret in a scrolled editor', async ({ page, errors }) => {
+  await page.goto('/forum/index.html');
+  const reply = page.locator('#reply');
+  await expect(page.locator('#editor [data-command=spoiler]')).toBeVisible();
+  await reply.focus();
+  await reply.fill(`${'line\n'.repeat(40)}`);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('@so');
+  const list = page.getByRole('listbox', { name: 'Suggestions' });
+  await expect(list).toBeVisible();
+  expect(await page.evaluate(unobstructed, '.ar-caret-complete')).toBe(true);
+  await expect.poll(async () => {
+    const [box, line] = [(await list.boundingBox())!, (await page.locator('.ar-md__line').nth(40).boundingBox())!];
+    return Math.min(Math.abs(box.y - (line.y + line.height)), Math.abs(line.y - (box.y + box.height)));
+  }).toBeLessThan(14);
+  await list.getByRole('option').first().click();
+  await expect(reply).toHaveValue(/@socrates $/);
+  await expect(reply).toBeFocused();
+  void errors;
+});

@@ -27,7 +27,7 @@ Each guide explains one area with examples and ends with a complete API referenc
 | [Collaboration](collaboration.md) | Operational transformation, collaborative text, presence, cursors, undo and anchored comments |
 | [Mixins](mixins.md) | Accessible behaviors for any element: sortable, tooltip, context menu, grid navigation and more |
 | [Text, settings and keyboard](text-and-input.md) | Safe HTML templates, saved preferences, highlights, text ranges, shortcuts and layers |
-| [Utilities](utilities.md) | Sanitizing, storage, fuzzy search, dates, paths and the event emitter |
+| [Utilities](utilities.md) | Sanitizing, polling, text diffs, storage, fuzzy search, dates, paths and the event emitter |
 | [Plugins](plugins.md) | Writing plugins, and the date, async validation and rich-text plugins |
 | [Security](security.md) | What Arethesis protects against, and what's left to you |
 
@@ -45,11 +45,13 @@ Ready-made, accessible elements built on the framework, with a theme for light, 
 | [Flex view](kit/flex-view.md) | [Calendar](kit/calendar.md) |
 | [Kanban](kit/kanban.md) | [Presence](kit/presence.md) |
 | [Markdown editor](kit/markdown-editor.md) | [Command palette](kit/command-palette.md) |
+| [Diff](kit/diff.md) | [Pagination](kit/pagination.md) |
+| | [Countdown](kit/countdown.md) |
 
 ## Reference
 
 - The [API reference](api/) is generated from the source with TypeDoc. It lists every exported class, function and type, by entry point.
 - The [changelog](../CHANGELOG.md) lists what changed in each release.
-- The [live examples](https://aideendewinter.github.io/arethesis/) show the framework in nine small apps. Their source is in [`examples/`](../examples/).
+- The [live examples](https://aideendewinter.github.io/arethesis/) show the framework in ten small apps. Their source is in [`examples/`](../examples/).
 
 Search all of these pages with **Ctrl+K** (**⌘K** on a Mac).

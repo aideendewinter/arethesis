@@ -32,7 +32,7 @@ const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
 const NAV = [
   ['Start here', ['README', 'getting-started', 'installation', 'concepts']],
   ['Guides', ['configuration', 'data', 'http', 'components', 'binding', 'realtime', 'collaboration', 'mixins', 'text-and-input', 'utilities', 'plugins', 'security']],
-  ['Component kit', ['component-kit', 'kit/theming', 'kit/data-table', 'kit/sheet', 'kit/chart', 'kit/list', 'kit/form', 'kit/flex-view', 'kit/kanban', 'kit/combobox', 'kit/tabs', 'kit/dialog', 'kit/toast', 'kit/tree', 'kit/calendar', 'kit/presence', 'kit/command-palette', 'kit/markdown-editor']],
+  ['Component kit', ['component-kit', 'kit/theming', 'kit/data-table', 'kit/sheet', 'kit/chart', 'kit/list', 'kit/form', 'kit/flex-view', 'kit/kanban', 'kit/combobox', 'kit/tabs', 'kit/dialog', 'kit/toast', 'kit/tree', 'kit/calendar', 'kit/presence', 'kit/countdown', 'kit/pagination', 'kit/diff', 'kit/command-palette', 'kit/markdown-editor']],
 ];
 
 // ── Rendering ──────────────────────────────────────────────────────────────

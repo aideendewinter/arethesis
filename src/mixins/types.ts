@@ -7,6 +7,7 @@
 import type { ListboxOptions } from './listbox';
 import type { IntentCancelReason, IntentInstance, IntentOptions, IntentTarget, IntentVia } from './intent';
 import type { SelectionMenuInstance, SelectionMenuOptions } from './selection-menu';
+import type { CaretCompleteInstance, CaretCompleteOptions, CaretItem } from './caret-complete';
 
 /**
  * A mixin applied to one element. Each mixin extends it with its own methods
@@ -394,6 +395,7 @@ export interface BuiltInMixins {
   listbox: { options: ListboxOptions; instance: ListboxInstance };
   intent: { options: IntentOptions; instance: IntentInstance };
   'selection-menu': { options: SelectionMenuOptions; instance: SelectionMenuInstance };
+  'caret-complete': { options: CaretCompleteOptions; instance: CaretCompleteInstance };
 }
 
 /** The name of a mixin in {@link BuiltInMixins} (including ones you added). */
@@ -537,6 +539,22 @@ export interface SelectionMenuSelectDetail extends SelectionMenuOpenDetail {
   action: string;
 }
 
+/** Detail of `caret-complete:select`. */
+export interface CaretCompleteSelectDetail {
+  /** The picked item, as the trigger's `source` gave it. */
+  item: CaretItem;
+  /** The trigger's character. */
+  trigger: string;
+}
+
+/** Detail of `caret-complete:error`. */
+export interface CaretCompleteErrorDetail {
+  /** What the search threw or rejected with; a non-`Error` value is wrapped, and kept as `cause`. */
+  error: Error;
+  /** The trigger's character. */
+  trigger: string;
+}
+
 /**
  * The events the built-in mixins dispatch. They bubble, so they're added to
  * `HTMLElementEventMap` and `DocumentEventMap`, and `addEventListener` types
@@ -572,6 +590,8 @@ export interface MixinEventMap {
   'selection-menu:open': CustomEvent<SelectionMenuOpenDetail>;
   'selection-menu:select': CustomEvent<SelectionMenuSelectDetail>;
   'selection-menu:close': CustomEvent<EmptyDetail>;
+  'caret-complete:select': CustomEvent<CaretCompleteSelectDetail>;
+  'caret-complete:error': CustomEvent<CaretCompleteErrorDetail>;
 }
 
 declare global {

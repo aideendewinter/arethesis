@@ -65,6 +65,9 @@ Elements that load data use the page's Arethesis instance, so call `getArethesis
 | [`<a-tree>`](kit/tree.md) | `arethesis/components/tree` | A tree whose branches load as they're opened |
 | [`<a-calendar>`](kit/calendar.md) | `arethesis/components/calendar` | A month grid to pick a date or a range, which can show events |
 | [`<a-presence>`](kit/presence.md) | `arethesis/components/presence` | Who else is here, as a row of avatars |
+| [`<a-countdown>`](kit/countdown.md) | `arethesis/components/countdown` | The time left until a moment, kept current |
+| [`<a-pagination>`](kit/pagination.md) | `arethesis/components/pagination` | Page links that are real links, for crawlers and client navigation |
+| [`<a-diff>`](kit/diff.md) | `arethesis/components/diff` | What changed between two texts, by word, line or character |
 | [`<a-command-palette>`](kit/command-palette.md) | `arethesis/components/command-palette` | A Ctrl/Cmd+K launcher for commands and data |
 | [`<a-markdown-editor>`](kit/markdown-editor.md) | `arethesis/components/markdown-editor` | A Markdown editor around a `<textarea>`, and the Markdown renderer |
 

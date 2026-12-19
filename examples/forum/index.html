@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Forum · Arethesis</title>
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <div class="forum-layout">
+        <div class="forum-main">
+          <section aria-labelledby="topic-title">
+            <div class="forum-bar">
+              <h2 id="topic-title">Can a river be stepped in twice?</h2>
+              <button class="btn btn--ghost btn--small" type="button" id="bell">Notifications: <span id="unread">…</span></button>
+            </div>
+            <div id="posts" class="forum-posts"></div>
+            <a-pagination id="pager" page="1" pages="12" href="?page={page}" aria-label="Topic pages"></a-pagination>
+          </section>
+          <section class="forum-reply" aria-labelledby="reply-title">
+            <h2 id="reply-title">Reply</h2>
+            <label for="reply" class="ar-visually-hidden">Your reply (Markdown)</label>
+            <a-markdown-editor id="editor" layout="split" maxlength="2000">
+              <textarea id="reply" name="reply"></textarea>
+            </a-markdown-editor>
+            <p class="hint">Type <kbd>@</kbd> and a name to mention someone, or <kbd>:</kbd> and two letters for a smiley. Paste, drop or attach an image. Select text in a post to quote it.</p>
+            <input type="file" id="file" accept="image/*" multiple hidden>
+          </section>
+        </div>
+        <aside class="forum-side">
+          <section class="card" aria-labelledby="handle-title">
+            <h2 id="handle-title">Your handle</h2>
+            <p>Your next change opens in <a-countdown id="countdown" units="months days time"></a-countdown></p>
+            <button class="btn" type="button" id="change-handle" disabled>Change handle</button>
+            <p id="handle-result" class="hint" role="status"></p>
+          </section>
+          <section class="card" aria-labelledby="history-title">
+            <h2 id="history-title">Edit history</h2>
+            <a-diff id="diff"
+              before="You cannot step twice into the same river, for fresh waters are flowing upon you."
+              after="You cannot step twice into the same stream, for other and yet other waters are ever flowing on."></a-diff>
+            <label class="checkbox hint"><input type="checkbox" id="split"> Side by side</label>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </body>
+</html>

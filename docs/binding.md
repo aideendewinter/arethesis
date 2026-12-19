@@ -736,18 +736,20 @@ formatRelative(new Date(Date.now() + 86_400_000), 'fr'); // 'demain'
 class RelativeTimeTicker {
   get size(): number;
   watch(target: Element, date: Date, locale: string): void;
+  watchWith(target: Element, update: (now: number) => number): void;
   unwatch(target: Element): void;
   tick(now?: number): void;
   stop(): void;
 }
 ```
 
-Keeps elements showing relative times current with one timer. `DataBinder` uses the shared `relativeTimes` instance for `relative` fields; you only need it to keep your own elements current. Exported from `arethesis` and `arethesis/core`.
+Keeps elements showing relative times current with one timer. `DataBinder` uses the shared `relativeTimes` instance for `relative` fields, and [`<a-countdown>`](kit/countdown.md) uses it too. The timer pauses while the page is hidden, and everything is updated when it's shown again. You only need it to keep your own elements current. Exported from `arethesis` and `arethesis/core`.
 
 | Member | Description |
 | --- | --- |
 | `size` | The number of elements being kept current. |
 | `watch(target, date, locale)` | Keep `target`'s text set to `formatRelative(date, locale)`. Watching an element again replaces its date. |
+| `watchWith(target, update)` | Keep `target` current with your own function. It's called now, then again after the number of ms it returns (an hour at most). |
 | `unwatch(target)` | Stop updating `target`. The timer stops when nothing is left. |
 | `tick(now?)` | Update every watched element now, and drop those no longer in the document. |
 | `stop()` | Stop the timer and forget every element. |
@@ -765,4 +767,4 @@ relativeTimes.watch(el, new Date(user.lastSeen), 'en-GB');
 const relativeTimes: RelativeTimeTicker;
 ```
 
-The ticker shared by every `DataBinder`. Exported from `arethesis` and `arethesis/core`.
+The ticker shared by every `DataBinder` and `<a-countdown>`. Exported from `arethesis` and `arethesis/core`.

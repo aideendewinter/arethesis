@@ -20,6 +20,7 @@ const DEMOS: Array<[string, string]> = [
   ['reader', 'Reader'],
   ['signup', 'Signup'],
   ['offline', 'Offline'],
+  ['forum', 'Forum'],
 ];
 
 // An alpha cut like an inscription, in an Egyptian-blue roundel ringed with cinnabar.

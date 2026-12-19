@@ -171,6 +171,11 @@ export interface ConfirmOptions {
   cancelLabel?: string;
   /** A destructive action: the confirm button is styled as dangerous, and Cancel gets focus. */
   danger?: boolean;
+  /**
+   * Something to agree to first ("I understand my posts are public"), shown as a
+   * checkbox. The confirm button is disabled until it's ticked, and the checkbox gets focus.
+   */
+  acknowledge?: string;
 }
 
 /** Ask a yes-or-no question in a modal dialog. Resolves to whether it was confirmed. */
@@ -182,12 +187,26 @@ export async function confirm(options: ConfirmOptions): Promise<boolean> {
     const body = typeof options.body === 'string' ? Object.assign(document.createElement('p'), { textContent: options.body }) : options.body;
     host.append(body);
   }
+  let agreed: HTMLInputElement | null = null;
+  if (options.acknowledge) {
+    agreed = Object.assign(document.createElement('input'), { type: 'checkbox', required: true });
+    const label = document.createElement('label');
+    label.className = 'ar-dialog__acknowledge';
+    label.append(agreed, ` ${options.acknowledge}`);
+    // Outside the form: Enter in a form's checkbox would press its first button, Cancel.
+    host.append(label);
+  }
   const form = document.createElement('form');
   form.method = 'dialog';
   form.className = 'ar-dialog__actions';
   const cancel = Object.assign(document.createElement('button'), { value: 'cancel', textContent: options.cancelLabel ?? 'Cancel', className: 'ar-dialog__button ar-dialog__button--secondary' });
   const ok = Object.assign(document.createElement('button'), { value: 'confirm', textContent: options.confirmLabel ?? 'OK', className: options.danger ? 'ar-dialog__button ar-dialog__button--danger' : 'ar-dialog__button' });
-  (options.danger ? cancel : ok).setAttribute('autofocus', '');
+  if (agreed) {
+    const box = agreed;
+    ok.disabled = true;
+    box.addEventListener('change', () => (ok.disabled = !box.checked));
+  }
+  (agreed ?? (options.danger ? cancel : ok)).setAttribute('autofocus', '');
   form.append(cancel, ok);
   host.append(form);
   document.body.append(host);

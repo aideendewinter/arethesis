@@ -30,6 +30,7 @@ removeMixin(element, 'tooltip');
 | `selection-menu` | A toolbar next to selected text, which keeps the selection while you use it | `selection-menu:open/select/close` |
 | `listbox` | A select-only combobox (APG pattern) in place of `<select>`: arrows move through the options without picking, typing jumps to a match, Enter, Tab or a click picks, Escape closes | `listbox:change`, `listbox:commit`, `listbox:cancel` |
 | `context-menu` | Right-click, Shift+F10 or the Menu key; arrow keys, Home/End and typeahead | `context-menu:select` |
+| `caret-complete` | Suggestions at the caret of a textarea, for `@mentions` and `:smileys:` | `caret-complete:select`, `caret-complete:error` |
 
 ## Imports
 
@@ -741,6 +742,25 @@ The instance is a `SelectionMenuInstance`:
 | `close()` | `void` | Hide it; it won't reopen for the same selection |
 | `focus()` | `void` | Move focus into the toolbar, as Shift+F10 does |
 
+**Recipe: quote from a post.** Put one menu on the container of all the posts. The selection's common ancestor tells which post it's in; if that's outside any post, the selection spans several, and there's nothing to quote:
+
+```ts
+const postOf = (range: Range) => {
+  const node = range.commonAncestorContainer;
+  return (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-post]') ?? null;
+};
+
+selectionMenuMixin(topic, {
+  items: range => [{ label: 'Quote', action: 'quote', disabled: !postOf(range) }],
+  onSelect: (_action, range, text) => {
+    const { post, author } = postOf(range)!.dataset;
+    editor.insertText(`:::quote{post=${post} handle=${author}}\n${text.trim()}\n:::\n\n`);
+  },
+});
+```
+
+With its only button disabled, the menu doesn't appear at all.
+
 ### `listbox`
 
 A select-only combobox (the WAI-ARIA APG pattern) in place of a `<select>`, where a native one misbehaves, such as inside a grid cell. Unlike a native select, moving through the options never picks one: arrows move the active option, and Enter, Tab or a click picks it. The element's content is replaced with the selected label.
@@ -864,6 +884,83 @@ The instance is a `ContextMenuInstance`:
 | `open(x, y, target?)` | `void` | Open at viewport coordinates, for `target` (default: the host) |
 | `close()` | `void` | Close it and return focus |
 | `isOpen()` | `boolean` | Whether it's open |
+
+### `caret-complete`
+
+Suggestions at the caret of a `<textarea>` or text `<input>`, while focus stays in it. It also works on the textarea inside [`<a-markdown-editor>`](kit/markdown-editor.md).
+
+```ts
+import { caretCompleteMixin, caretTrigger } from 'arethesis/mixins';
+
+caretCompleteMixin(textarea, {
+  triggers: [
+    caretTrigger<Member>({
+      trigger: '@',
+      source: (query, signal) => searchMembers(query, signal),
+      render: m => m.handle,
+      insert: m => `@${m.handle} `,
+    }),
+    caretTrigger<Smiley>({
+      trigger: ':',
+      pattern: /:([a-z0-9_+-]{2,})$/,
+      source: smileys,
+      match: s => s.name,
+      render: s => `${s.emoji} ${s.name}`,
+      insert: s => s.emoji,
+    }),
+  ],
+});
+```
+
+`caretTrigger<T>()` returns its argument as it is; it's there to type the callbacks.
+
+- **When it opens:** when you type something that matches a trigger's `pattern`, at the start of a word. `me@example.com` and `10:30` don't open it.
+- **Lists** are filtered with fuzzy matching, and the letters that match are highlighted.
+- **Functions** are called after a pause in typing, and what they return is shown in their order. Until it comes, the last results are narrowed down. The `signal` aborts when a newer search starts.
+- **Picking** replaces the trigger and query with what `insert` returns, as an edit you can undo.
+- With nothing to suggest, it closes.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `triggers` | `CaretTrigger[]` | required | What to complete |
+| `label` | `string` | `'Suggestions'` | The list's accessible name |
+
+A `CaretTrigger<T>` is:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `trigger` | `string` | required | The character that starts it |
+| `source` | `T[] \| ((query: string, signal: AbortSignal) => T[] \| Promise<T[]>)` | required | The suggestions: strings or objects |
+| `pattern` | `RegExp` | the trigger, then 1 to 32 letters, digits, `_`, `.`, `+` or `-` | Matched against the line up to the caret. End it with `$`; its first group is the query |
+| `render` | `(item: T) => string \| Node` | the item's text | What an option shows. A string is shown as text |
+| `match` | `(item: T) => string \| string[]` | what `render` shows, then the item's text | The text to match, for lists |
+| `insert` | `(item: T) => string` | the trigger, the item's text and a space | The text to insert |
+| `debounce` | `number` | `150` | How long to wait after typing before calling a `source` function, in ms |
+| `limit` | `number` | `8` | Most options shown |
+
+An item's text is the string itself, or an object's `label`, `name` or `title`.
+
+**Keyboard**, while it's open. Otherwise every key is the textarea's.
+
+| Key | Action |
+| --- | --- |
+| Down / Up | Next / previous suggestion, wrapping |
+| Enter, Tab | Pick |
+| Escape | Close, until the next trigger |
+
+**ARIA.** The field gets `aria-autocomplete="list"`, `aria-busy` while searching, and `aria-controls` and `aria-activedescendant` while open. The list is a `ul.ar-caret-complete` with `role="listbox"`, and the number of suggestions is announced. It opens as a popup (see [Popups](#popups)), so Escape closes it before anything under it.
+
+| Event | Detail | When |
+| --- | --- | --- |
+| `caret-complete:select` | `{ item, trigger }` | A suggestion was inserted |
+| `caret-complete:error` | `{ error, trigger }` | A `source` function failed |
+
+The instance is a `CaretCompleteInstance`:
+
+| Instance method | Returns | Description |
+| --- | --- | --- |
+| `isOpen()` | `boolean` | Whether the list is showing |
+| `close()` | `void` | Close it, and drop a running search |
 
 ## Popups
 
@@ -1103,7 +1200,7 @@ Holds mixin definitions and tracks which mixins are applied to which elements. Y
 function registerBuiltInMixins(): void
 ```
 
-Registers the twelve built-in mixins under their names (`draggable`, `editable`, `grid-navigation`, `infinite-scroll`, `sortable`, `resizable`, `dropdown`, `tooltip`, `context-menu`, `listbox`, `intent`, `selection-menu`). Names already registered are left alone, so calling it twice is safe and your own registrations win. `import 'arethesis'` calls it; with `arethesis/core`, call it yourself. Exported from `arethesis` and `arethesis/mixins`.
+Registers the thirteen built-in mixins under their names (`draggable`, `editable`, `grid-navigation`, `infinite-scroll`, `sortable`, `resizable`, `dropdown`, `tooltip`, `context-menu`, `listbox`, `intent`, `selection-menu`, `caret-complete`). Names already registered are left alone, so calling it twice is safe and your own registrations win. `import 'arethesis'` calls it; with `arethesis/core`, call it yourself. Exported from `arethesis` and `arethesis/mixins`.
 
 ### Mixin functions
 
@@ -1121,9 +1218,10 @@ function listboxMixin(element: HTMLElement, config: ListboxOptions): ListboxInst
 function intentMixin(element: HTMLElement, options?: IntentOptions): IntentInstance
 function intentMixin(element: HTMLElement, options: IntentOptions<Range> & { ranges: Iterable<Range> | (() => Iterable<Range>) }): IntentInstance<Range>
 function selectionMenuMixin(element: HTMLElement, options?: SelectionMenuOptions): SelectionMenuInstance
+function caretCompleteMixin(element: HTMLElement, options: CaretCompleteOptions): CaretCompleteInstance
 ```
 
-Apply a built-in mixin directly, without the registry. Each is described under Built-in mixins above, with its options, events and instance methods. `dropdownMixin` throws if `host` isn't a `<select>`. Exported from `arethesis`, `arethesis/mixins`, and each from its own `arethesis/mixins/<name>` path.
+Apply a built-in mixin directly, without the registry. Each is described under Built-in mixins above, with its options, events and instance methods. `dropdownMixin` throws if `host` isn't a `<select>`, and `caretCompleteMixin` if `element` isn't a `<textarea>` or `<input>`. Exported from `arethesis`, `arethesis/mixins`, and each from its own `arethesis/mixins/<name>` path.
 
 ### `attachPopup`
 
@@ -1245,8 +1343,9 @@ Exported as a type from `arethesis`, `arethesis/core` and `arethesis/mixins`.
 | `ListboxInstance` | `open()`, `close()`, `isOpen()`, `getValue(): string`, `getActiveValue(): string \| undefined`, `setValue(value)` | [`listbox`](#listbox) |
 | `IntentInstance<T>` | `active()`, `commit(target)`, `cancel()` | [`intent`](#intent) |
 | `SelectionMenuInstance` | `isOpen()`, `range(): Range \| null`, `close()`, `focus()` | [`selection-menu`](#selection-menu) |
+| `CaretCompleteInstance` | `isOpen(): boolean`, `close()` | [`caret-complete`](#caret-complete) |
 
-Each extends `MixinInstance<ItsOptions>`. Exported as types from `arethesis` and `arethesis/mixins`, and all but `IntentInstance` and `SelectionMenuInstance` also from `arethesis/core`.
+Each extends `MixinInstance<ItsOptions>`. Exported as types from `arethesis` and `arethesis/mixins`, and all but `IntentInstance`, `SelectionMenuInstance` and `CaretCompleteInstance` also from `arethesis/core`.
 
 ### `BuiltInMixins`
 
@@ -1315,6 +1414,7 @@ Only from `arethesis` and `arethesis/mixins`:
 | `ListboxOptions`, `ListboxOption` | [`listbox`](#listbox) |
 | `IntentOptions` | [`intent`](#intent) |
 | `SelectionMenuOptions`, `SelectionMenuItem` | [`selection-menu`](#selection-menu) |
+| `CaretCompleteOptions`, `CaretTrigger`, `CaretItem` | [`caret-complete`](#caret-complete) |
 | `PopupOptions`, `Popup` | [`attachPopup`](#attachpopup) |
 
 Event details, each the `detail` of one or more events:
@@ -1340,6 +1440,8 @@ Event details, each the `detail` of one or more events:
 | `IntentCancelDetail<T>` | `target: T`, `reason: IntentCancelReason` | `intent:cancel` |
 | `SelectionMenuOpenDetail` | `range: Range`, `text: string` | `selection-menu:open` |
 | `SelectionMenuSelectDetail` | `action`, `range`, `text` | `selection-menu:select` |
+| `CaretCompleteSelectDetail` | `item: string \| object`, `trigger: string` | `caret-complete:select` |
+| `CaretCompleteErrorDetail` | `error: Error`, `trigger: string` | `caret-complete:error` |
 | `EmptyDetail` | none | `editable:cancel`, `infinite-scroll:load/loaded`, `listbox:cancel`, `selection-menu:close` |
 
 `error` is always an `Error`: if the callback threw or rejected with something else, it's wrapped in an `Error` whose `message` is its text and whose `cause` is the original value. `IntentDetail` and `IntentCancelDetail` default `T` to `HTMLElement \| Range`; narrow with `instanceof` if you use both kinds of target.

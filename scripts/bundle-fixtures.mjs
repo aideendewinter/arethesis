@@ -114,9 +114,33 @@ export const fixtures = [
     mustNotContain: ['a-data-table', 'collab:join', 'compose: length mismatch', 'EventSource'],
   },
   {
+    name: 'components/countdown',
+    code: `import 'arethesis/components/countdown';`,
+    mustContain: ['a-countdown'],
+    mustNotContain: ['a-data-table', 'sortable:start', 'a-combobox'],
+  },
+  {
+    name: 'components/pagination',
+    code: `import 'arethesis/components/pagination';`,
+    mustContain: ['a-pagination'],
+    mustNotContain: ['a-data-table', 'sortable:start', 'a-combobox'],
+  },
+  {
+    name: 'components/diff',
+    code: `import 'arethesis/components/diff';`,
+    mustContain: ['a-diff'],
+    mustNotContain: ['a-data-table', 'sortable:start', 'a-combobox'],
+  },
+  {
+    name: 'components/markdown-editor',
+    code: `import 'arethesis/components/markdown-editor';`,
+    mustContain: ['a-markdown-editor'],
+    mustNotContain: ['a-data-table', 'sortable:start', 'a-combobox', 'collab:join', 'EventSource'],
+  },
+  {
     name: 'components (all)',
     code: `import 'arethesis/components';`,
-    mustContain: ['a-data-table', 'a-flex-view', 'a-list', 'a-form', 'a-chart', 'a-command-palette', 'a-sheet', 'a-markdown-editor', 'a-kanban', 'a-combobox', 'a-toast', 'a-tabs', 'a-dialog', 'a-tree', 'a-calendar', 'a-presence'],
+    mustContain: ['a-data-table', 'a-flex-view', 'a-list', 'a-form', 'a-chart', 'a-command-palette', 'a-sheet', 'a-markdown-editor', 'a-kanban', 'a-combobox', 'a-toast', 'a-tabs', 'a-dialog', 'a-tree', 'a-calendar', 'a-presence', 'a-countdown', 'a-pagination', 'a-diff'],
   },
   {
     name: 'arethesis (everything)',

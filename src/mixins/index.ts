@@ -17,6 +17,7 @@ import { contextMenuMixin } from './context-menu';
 import { listboxMixin } from './listbox';
 import { intentMixin } from './intent';
 import { selectionMenuMixin } from './selection-menu';
+import { caretCompleteMixin } from './caret-complete';
 
 /** Register the built-in mixins, for `data-mixin` (idempotent; `import 'arethesis'` does this). */
 export function registerBuiltInMixins(): void {
@@ -33,6 +34,7 @@ export function registerBuiltInMixins(): void {
     listbox: listboxMixin,
     intent: intentMixin,
     'selection-menu': selectionMenuMixin,
+    'caret-complete': caretCompleteMixin,
   };
   for (const [name, fn] of Object.entries(all)) {
     if (!mixinRegistry.has(name)) mixinRegistry.register(name, fn as never);
@@ -59,4 +61,6 @@ export { intentMixin } from './intent';
 export type { IntentOptions, IntentInstance, IntentVia, IntentCancelReason, IntentTarget } from './intent';
 export { selectionMenuMixin } from './selection-menu';
 export type { SelectionMenuItem, SelectionMenuOptions, SelectionMenuInstance } from './selection-menu';
+export { caretCompleteMixin, caretTrigger } from './caret-complete';
+export type { CaretCompleteInstance, CaretCompleteOptions, CaretItem, CaretTrigger } from './caret-complete';
 export type * from './types';

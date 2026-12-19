@@ -1,6 +1,6 @@
 # Utilities
 
-Small helpers the framework uses internally, exported so your own code can use them too: sanitizing HTML and URLs, storage that never throws, fuzzy search, windowed lists, local-time dates, safe object paths, a typed event emitter, and the value types the whole API is typed with. Everything here is exported from `arethesis/core` and from the root `arethesis` entry, and none of it has side effects until you call it.
+Small helpers the framework uses internally, exported so your own code can use them too: sanitizing HTML and URLs, polling, text diffs, storage that never throws, fuzzy search, windowed lists, local-time dates, safe object paths, a typed event emitter, and the value types the whole API is typed with. Everything here is exported from `arethesis/core` and from the root `arethesis` entry, and none of it has side effects until you call it.
 
 For the `html` template tag, saved settings, highlights, text ranges and keyboard shortcuts, see [Text, settings and keyboard](text-and-input.md).
 
@@ -23,7 +23,7 @@ link.href = sanitizeUrl(profile.website) || '#';
 - **URLs:** `href` and `src` go through `sanitizeUrl`. An unsafe one is removed.
 - **Links** with `target="_blank"` get `rel="noopener noreferrer"`. Comments are removed.
 
-Pass your own lists to allow more or less. Each list replaces its default rather than adding to it:
+Pass your own lists to allow more or less. Without a `preset`, each list replaces its default rather than adding to it:
 
 ```ts
 sanitizeHtml(html, {
@@ -31,6 +31,24 @@ sanitizeHtml(html, {
   allowedAttributes: { a: ['href'] },
 });
 ```
+
+To add to the defaults, start from a preset (`preset: 'default'` is the list above), or spread the exported lists, `DEFAULT_TAGS` and `DEFAULT_ATTRIBUTES`.
+
+### Posts and comments
+
+`preset: 'ugc'` is for what members write. It's the defaults, plus `<details>` and `<summary>`, without images, and every link gets `rel="nofollow ugc noopener"` whatever it had before. Lists you pass are added to it, and a tag named in `allowedAttributes` is allowed too:
+
+```ts
+post.innerHTML = sanitizeHtml(body, {
+  preset: 'ugc',
+  allowedAttributes: { '*': ['data-*'], img: ['src', 'alt', 'loading'] },
+  urlPolicy: { image: url => url.origin === location.origin },
+});
+```
+
+- **`data-*`** allows every `data-` attribute except those that make Arethesis do something (`data-mixin…`, `data-bind`, `data-source`, `data-list`, `data-filters`, `data-endpoint`, `data-hydrate`, `data-rules` and `data-rich-text`). Otherwise a post could apply mixins to your page. `aria-*` works too.
+- **`urlPolicy`** limits where links and images point, after `sanitizeUrl` has passed them. Give it a function of the `URL`, or a list of origins and schemes: `['https://cdn.example', 'data:']`. Relative URLs are resolved first, so `//evil.example/x.png` counts as its own origin.
+- **`linkRel`** sets another `rel`. Links with `target="_blank"` always get `noopener noreferrer` as well.
 
 `sanitizeUrl(value, kind)` returns the URL if it's safe for its use, or `''`:
 
@@ -42,6 +60,45 @@ sanitizeHtml(html, {
 Everything else is rejected: `javascript:`, `vbscript:`, `data:text/html`, SVG data URLs, and obfuscated forms with spaces or control characters in the scheme. The returned URL is the trimmed input, unchanged.
 
 The data binder and the `html` template tag already use these, so you only need them for your own DOM code. See [Security](security.md).
+
+## Polling
+
+`poll()` refreshes something regularly, when there's no push channel for it:
+
+```ts
+import { poll } from 'arethesis';
+
+const notifications = poll(
+  signal => app.fetch<{ count: number }>('notificationCount', {}, { signal }),
+  { every: 60_000 },
+);
+const stop = notifications.subscribe(({ count }) => updateBell(count));
+```
+
+- It starts with the first subscriber, and stops when the last one leaves.
+- It pauses while the page is hidden, and refreshes as soon as it's shown again.
+- After an error the wait doubles each time, up to 15 minutes, with a random part so that clients don't all return at once. A success goes back to `every`. Pass `subscribe()` a second function to hear about errors.
+- Polls never overlap: the next one is timed from the end of the last.
+
+To stop when the session ends, abort its `signal`:
+
+```ts
+const session = new AbortController();
+app.auth?.on('logout', () => session.abort());
+app.auth?.on('expired', () => session.abort());
+poll(fetchCount, { every: 60_000, signal: session.signal }).subscribe(updateBell);
+```
+
+## Comparing texts
+
+`diffText()` finds what was added and removed between two texts, by word, line or character. [`<a-diff>`](kit/diff.md) shows the result; use the function for a view of your own.
+
+```ts
+import { diffText } from 'arethesis';
+
+diffText('The quick fox', 'The slow fox');
+// [{ type: 'equal', text: 'The ' }, { type: 'delete', text: 'quick' }, { type: 'insert', text: 'slow' }, { type: 'equal', text: ' fox' }]
+```
 
 ## Storage that never throws
 
@@ -235,10 +292,24 @@ Returns sanitized HTML. `null` and `undefined` give `''`; anything else is conve
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `allowedTags` | `Iterable<string>` | the tags listed [above](#sanitizing-html-and-urls) | Allowed tag names, lower case. Others are unwrapped |
-| `allowedAttributes` | `Record<string, string[]>` | the attributes listed above | Allowed attributes per tag. `'*'` applies to every tag. `on…` attributes are always removed |
+| `preset` | `'default' \| 'ugc'` | none | Start from a named policy, and add `allowedTags` and `allowedAttributes` to it. See [Posts and comments](#posts-and-comments) |
+| `allowedTags` | `Iterable<string>` | `DEFAULT_TAGS`, [above](#sanitizing-html-and-urls) | Allowed tag names, lower case. Others are unwrapped |
+| `allowedAttributes` | `Record<string, readonly string[]>` | `DEFAULT_ATTRIBUTES` | Allowed attributes per tag. `'*'` applies to every tag, and a name ending in `-*` allows a family. `on…` attributes are always removed |
+| `linkRel` | `string` | none, or `'nofollow ugc noopener'` with `'ugc'` | The `rel` every link gets, replacing its own |
+| `urlPolicy` | `{ link?: UrlPolicy; image?: UrlPolicy }` | none | Where `href` and `cite` (`link`), and `src`, `poster` and `background` (`image`) may point. With an `image` policy, `srcset` is always removed |
 
 Tags in the removed-with-content list are removed even if you allow them.
+
+`SanitizePreset` is the type of `preset`, and `UrlPolicy` is `((url: URL) => boolean) | readonly string[]`.
+
+### DEFAULT_TAGS, DEFAULT_ATTRIBUTES
+
+```ts
+const DEFAULT_TAGS: readonly string[];
+const DEFAULT_ATTRIBUTES: Readonly<Record<string, readonly string[]>>;
+```
+
+What `sanitizeHtml` keeps by default. Both are frozen: spread them into lists of your own.
 
 ### htmlToText
 
@@ -255,6 +326,55 @@ function sanitizeUrl(value: unknown, kind?: 'link' | 'image'): string
 ```
 
 The trimmed URL if it's safe for `kind` (default `'link'`), or `''`. See the table [above](#sanitizing-html-and-urls).
+
+### poll
+
+```ts
+function poll<T>(fetcher: (signal: AbortSignal) => T | Promise<T>, options: PollOptions): Poller<T>
+```
+
+Call `fetcher` regularly. Its signal aborts when polling stops. See [Polling](#polling).
+
+### PollOptions
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `every` | `number` | (required) | Time between polls, in ms |
+| `pauseWhenHidden` | `boolean` | `true` | Don't poll while the page is hidden |
+| `refreshOnVisible` | `boolean` | `true` | Poll at once when the page is shown again |
+| `backoff` | `{ base?: number; max?: number; jitter?: number }` | `{ base: every, max: 900_000, jitter: 0.3 }` | Delays after errors, in ms, and their random share. `max` is at least `base` by default |
+| `signal` | `AbortSignal` | none | Stop for good when it aborts |
+
+### Poller
+
+| Member | Description |
+| --- | --- |
+| `subscribe(onValue, onError?)` | Get every value, and the latest one right away if there is one. Returns a function that unsubscribes |
+| `refresh()` | Poll now. Does nothing while a poll is running or nobody is subscribed |
+| `stop()` | Stop, abort a running poll and drop every subscriber |
+| `value` | The latest value, or `undefined` |
+
+### diffText
+
+```ts
+function diffText(before: string, after: string, options?: DiffOptions): DiffPart[]
+```
+
+What changed between two texts, in order. Joining the `equal` and `delete` parts gives `before`; `equal` and `insert` give `after`.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `granularity` | `DiffGranularity` | `'word'` | `'word'`, `'line'` or `'character'` |
+| `locale` | `string` | the runtime's | For word boundaries |
+
+### DiffPart
+
+```ts
+interface DiffPart {
+  type: 'equal' | 'insert' | 'delete';
+  text: string;
+}
+```
 
 ### safeStorage
 

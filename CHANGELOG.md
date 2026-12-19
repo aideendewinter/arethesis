@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`<a-markdown-editor>` takes your own parts:**
+  - `addCommand()` and `removeCommand()` for toolbar buttons with shortcuts, and `wrapSelection()` and `insertText()` to write them with.
+  - `previewRenderer` (with `previewDebounce` and `previewSanitize`) renders the preview your way, such as on the server. Stale renders are aborted, and a failed one leaves the last good preview.
+  - `onFiles` takes pasted and dropped files, with placeholders that keep their place while people go on typing. `addFiles()` does the same for a file dialog, and failures fire `editor:error`.
+  - A character counter when the textarea has a `maxlength`, which can also be set on the editor.
+- **`caret-complete` mixin**: suggestions at the caret of any textarea, for `@mentions` and `:smileys:`.
+- **`<a-countdown>`**: the time left until a moment, in the units you choose, with a `countdown:end` event.
+- **`<a-pagination>`**: page links that are real links, with a cancelable `pagination:navigate` for client navigation. It can adopt server-rendered links.
+- **`<a-diff>`** and `diffText()`: what changed between two texts, by word, line or character.
+- **`poll()`**: polling that pauses in hidden tabs, refreshes when they're shown, and backs off after errors.
+- `sanitizeHtml` options: `preset: 'ugc'` for posts and comments, `linkRel`, `urlPolicy`, and wildcards such as `data-*` in `allowedAttributes`. `DEFAULT_TAGS` and `DEFAULT_ATTRIBUTES` are exported.
+- `confirm({ acknowledge })`: a checkbox that has to be ticked before the confirm button is enabled.
+- `RelativeTimeTicker.watchWith()`, to keep an element current with your own function on the shared timer.
+- A Forum example, and a recipe for quoting a post with `selection-menu`.
+
+### Changed
+
+- The timer for `relative` times stops while the page is hidden, and only updates the times that are due.
+- If you allow `cite`, `poster` or `background` in `sanitizeHtml`, their URLs are now checked like `href` and `src`.
+- A textarea with a `maxlength` inside `<a-markdown-editor>` now gets a character counter.
+
+### Fixed
+
+- The toolbar and find bar of `<a-markdown-editor>` work again after the element is moved in the page.
+- `replaceRange()` right after typing is its own undo step, instead of joining the typing.
+
 ## 0.4.0
 
 ### Added

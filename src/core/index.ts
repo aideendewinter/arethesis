@@ -57,8 +57,8 @@ export { PluginManager, registerBuiltInPlugin } from '../plugins/plugin-manager'
 export type * from '../plugins/types';
 
 // Utilities
-export { sanitizeHtml, htmlToText } from '../utils/sanitize';
-export type { SanitizeOptions } from '../utils/sanitize';
+export { sanitizeHtml, htmlToText, DEFAULT_TAGS, DEFAULT_ATTRIBUTES } from '../utils/sanitize';
+export type { SanitizeOptions, SanitizePreset, UrlPolicy } from '../utils/sanitize';
 export { sanitizeUrl } from '../utils/url';
 export { html, unsafeHtml, escapeHtml, setHtml, isSafeHtml } from '../utils/html';
 export type { SafeHtml, HtmlValue } from '../utils/html';
@@ -78,6 +78,10 @@ export { fuzzyMatch, fuzzyFilter, highlightMatch } from '../utils/fuzzy';
 export { computeWindow } from '../utils/virtual-window';
 export type { WindowInput, WindowRange } from '../utils/virtual-window';
 export type { FuzzyMatch } from '../utils/fuzzy';
+export { poll } from '../utils/poll';
+export type { Poller, PollOptions } from '../utils/poll';
+export { diffText } from '../utils/diff';
+export type { DiffGranularity, DiffOptions, DiffPart } from '../utils/diff';
 export { parseDate, formatDatePattern, toDateInputValue, toDateTimeInputValue } from '../utils/dates';
 export { getPath, setPath, deepMerge, deepEqual } from '../utils/path';
 export type { JsonPrimitive, JsonValue, JsonObject, DataValue, DataRecord } from '../utils/values';

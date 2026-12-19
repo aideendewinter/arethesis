@@ -647,12 +647,56 @@ a-dialog { display: contents; }
 .ar-dialog__close:hover { color: var(--ar-text); background: var(--ar-surface); }
 .ar-dialog__close:focus-visible { outline: none; box-shadow: var(--ar-focus); }
 .ar-dialog__body { padding: 0.5rem 1.25rem 1.25rem; }
+.ar-dialog__acknowledge { display: flex; align-items: baseline; gap: 0.5rem; margin-top: 1rem; }
+.ar-dialog__acknowledge input { accent-color: var(--ar-accent); }
 .ar-dialog__actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
 .ar-dialog__button { font: inherit; font-weight: 600; padding: 0.5em 1em; border-radius: var(--ar-radius-sm); border: 1px solid transparent; background: var(--ar-accent); color: var(--ar-accent-text); cursor: pointer; }
 .ar-dialog__button--secondary { background: var(--ar-bg); color: var(--ar-text); border-color: var(--ar-border); }
 .ar-dialog__button--danger { background: var(--ar-danger); color: var(--ar-danger-text); }
+.ar-dialog__button:disabled { opacity: 0.5; cursor: not-allowed; }
 .ar-dialog__button:focus-visible { outline: none; box-shadow: var(--ar-focus); }
 @media (prefers-reduced-motion: reduce) { .ar-dialog[open] { animation: none; } }
+
+/* ── Countdown ─────────────────────────────────────────────────────────── */
+a-countdown { font-variant-numeric: tabular-nums; }
+
+/* ── Pagination ────────────────────────────────────────────────────────── */
+a-pagination { display: block; }
+.ar-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.ar-pagination__list { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
+.ar-pagination__link {
+  display: inline-grid; place-items: center; min-width: 2.25rem; height: 2.25rem; padding: 0 0.5rem; box-sizing: border-box;
+  color: var(--ar-text); text-decoration: none; border: 1px solid var(--ar-border); border-radius: var(--ar-radius-sm); font-variant-numeric: tabular-nums;
+}
+.ar-pagination__link[href]:hover { background: var(--ar-surface-2); }
+.ar-pagination__link[aria-current] { background: var(--ar-accent); border-color: var(--ar-accent); color: var(--ar-accent-text); font-weight: 600; }
+.ar-pagination__link[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+.ar-pagination__link:focus-visible, .ar-pagination__button:focus-visible { outline: none; box-shadow: var(--ar-focus); }
+.ar-pagination__gap { min-width: 1.5rem; text-align: center; color: var(--ar-text-muted); }
+.ar-pagination__go { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
+.ar-pagination__input {
+  width: 4.5rem; height: 2.25rem; padding: 0 0.5rem; box-sizing: border-box; font: inherit;
+  color: var(--ar-text); background: var(--ar-bg); border: 1px solid var(--ar-border); border-radius: var(--ar-radius-sm);
+}
+.ar-pagination__input:focus { outline: none; border-color: var(--ar-accent); box-shadow: var(--ar-focus); }
+.ar-pagination__button {
+  height: 2.25rem; padding: 0 0.75rem; font: inherit; font-weight: 600; cursor: pointer;
+  color: var(--ar-text); background: var(--ar-surface); border: 1px solid var(--ar-border); border-radius: var(--ar-radius-sm);
+}
+.ar-pagination__button:hover { background: var(--ar-surface-2); }
+@media (pointer: coarse) { .ar-pagination__link, .ar-pagination__input, .ar-pagination__button { min-width: 2.75rem; height: 2.75rem; } }
+
+/* ── Diff ──────────────────────────────────────────────────────────────── */
+a-diff { display: block; }
+.ar-diff__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Underlined and struck through too, so color isn't the only difference. */
+.ar-diff ins { background: var(--ar-success-soft); color: var(--ar-text); text-decoration: underline; text-decoration-color: var(--ar-success); text-underline-offset: 2px; border-radius: 2px; }
+.ar-diff del { background: var(--ar-danger-soft); color: var(--ar-text); text-decoration: line-through; text-decoration-color: var(--ar-danger); border-radius: 2px; }
+.ar-diff--split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.ar-diff__side { border: 1px solid var(--ar-border); border-radius: var(--ar-radius-sm); }
+.ar-diff__side .ar-diff__text { padding: 0.75rem; }
+.ar-diff__heading { padding: 0.4rem 0.75rem; font-size: 0.82rem; font-weight: 600; color: var(--ar-text-muted); background: var(--ar-surface); border-bottom: 1px solid var(--ar-border); }
+@media (max-width: 700px) { .ar-diff--split { grid-template-columns: minmax(0, 1fr); } }
 
 /* ── Tabs ──────────────────────────────────────────────────────────────── */
 a-tabs { display: block; }
@@ -713,6 +757,8 @@ a-combobox { display: block; position: relative; }
 .ar-combobox__option[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 .ar-combobox__empty { padding: 0.4rem 0.6rem; color: var(--ar-text-muted); }
 @media (prefers-reduced-motion: reduce) { .ar-combobox__input[aria-busy='true'] { animation: none; } }
+
+.ar-caret-complete { min-width: 12rem; max-width: min(24rem, calc(100vw - 8px)); }
 
 /* ── Kanban ────────────────────────────────────────────────────────────── */
 a-kanban { display: block; }
@@ -1155,6 +1201,18 @@ a-list { display: block; }
 .ar-md__mark.is-active { background: color-mix(in srgb, var(--mark, var(--ar-warning)) 40%, transparent); }
 .ar-md__match { background: color-mix(in srgb, var(--ar-warning) 30%, transparent); border-radius: 2px; }
 .ar-md__match.is-current { background: color-mix(in srgb, var(--ar-warning) 65%, transparent); outline: 1px solid var(--ar-warning); }
+
+.ar-md__source.is-dropping { outline: 2px dashed var(--ar-accent); outline-offset: -4px; }
+.ar-md__preview-error {
+  position: sticky; top: 0; z-index: 1; width: fit-content; margin: 0 0 0.75rem; padding: 0.2rem 0.6rem;
+  font: 0.8rem var(--ar-font); color: var(--ar-text-muted); background: var(--ar-surface); border: 1px solid var(--ar-border); border-radius: var(--ar-radius-sm);
+}
+.ar-md__counter {
+  padding: 0.25rem 0.75rem; font-size: 0.8rem; text-align: end; font-variant-numeric: tabular-nums;
+  color: var(--ar-text-muted); background: var(--ar-surface); border-top: 1px solid var(--ar-border);
+}
+.ar-md__counter.is-near { color: var(--ar-warning); font-weight: 600; }
+.ar-md__counter.is-over { color: var(--ar-danger); font-weight: 600; }
 
 /* Syntax colors: hues from the theme, so every palette and contrast mode stays readable. */
 .md-punct { color: var(--ar-text-muted); }

@@ -80,6 +80,17 @@ if (await confirm({
 
 With `danger`, the confirm button is styled as dangerous and Cancel has focus, so a stray Enter is safe. Without it, the confirm button has focus.
 
+To have people agree to something first, pass `acknowledge`. It's shown as a checkbox, and the confirm button is disabled until it's ticked:
+
+```ts
+await confirm({
+  title: 'Use “hypatia” as your handle?',
+  acknowledge: 'I understand my handle and posts are public',
+});
+```
+
+The checkbox then has focus, with or without `danger`.
+
 It fits anywhere a promise of a yes or no is expected, such as `<a-kanban>`'s `beforeDelete` option (see [the kanban board](kanban.md)):
 
 ```ts
@@ -91,7 +102,7 @@ board.configure({
 
 ## Styling
 
-The dialog's parts have classes you can style: `.ar-dialog`, `.ar-dialog__header`, `.ar-dialog__heading`, `.ar-dialog__close` and `.ar-dialog__body`. `confirm()` uses `.ar-dialog__actions` for its buttons, and `.ar-dialog__button`, `.ar-dialog__button--secondary` and `.ar-dialog__button--danger` for the buttons themselves; you can use the same classes in your own dialogs. While it's open, the element has an `open` attribute.
+The dialog's parts have classes you can style: `.ar-dialog`, `.ar-dialog__header`, `.ar-dialog__heading`, `.ar-dialog__close` and `.ar-dialog__body`. `confirm()` uses `.ar-dialog__actions` for its buttons, `.ar-dialog__acknowledge` for its checkbox, and `.ar-dialog__button`, `.ar-dialog__button--secondary` and `.ar-dialog__button--danger` for the buttons themselves; you can use the same classes in your own dialogs. While it's open, the element has an `open` attribute.
 
 ## Keyboard and accessibility
 
@@ -170,6 +181,7 @@ interface ConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
+  acknowledge?: string;
 }
 ```
 
@@ -182,3 +194,4 @@ Exported as a type from `arethesis/components/dialog` and `arethesis/components`
 | `confirmLabel` | `string` | `'OK'` | The confirm button's text |
 | `cancelLabel` | `string` | `'Cancel'` | The cancel button's text |
 | `danger` | `boolean` | `false` | A destructive action: the confirm button is styled as dangerous, and Cancel gets focus |
+| `acknowledge` | `string` | | The label of a checkbox that has to be ticked before the confirm button is enabled |

@@ -33,6 +33,9 @@ import './elements/dialog';
 import './elements/tree';
 import './elements/calendar';
 import './elements/presence';
+import './elements/countdown';
+import './elements/pagination';
+import './elements/diff';
 
 export { DataTable } from './data-table';
 export type { DataTableColumn, DataTableConfig, DataTableRowSelectDetail, DataTableSaveDetail, DataTableSaveErrorDetail } from './data-table';
@@ -64,6 +67,11 @@ export { Presence, initials, colorFor, textOn } from './presence';
 export type { PresenceSource } from './presence';
 export type { CalendarConfig, CalendarEvents } from './calendar';
 export type { TreeConfig, TreeEvents } from './tree';
+export { Countdown } from './countdown';
+export type { CountdownEvents, CountdownUnit } from './countdown';
+export { Pagination } from './pagination';
+export type { PaginationEvents } from './pagination';
+export { Diff } from './diff';
 export { Dialog, confirm } from './dialog';
 export type { ConfirmOptions, DialogEvents } from './dialog';
 export { Kanban } from './kanban';
@@ -83,7 +91,17 @@ export type {
   KanbanActionDetail,
 } from './kanban';
 export { MarkdownEditor } from './markdown-editor';
-export type { MarkdownCommand, MarkdownEditorEvents, MarkdownLayout, MarkdownMark } from './markdown-editor';
+export type {
+  MarkdownCommand,
+  MarkdownCustomCommand,
+  MarkdownEditorEvents,
+  MarkdownFilesContext,
+  MarkdownFilesHandler,
+  MarkdownLayout,
+  MarkdownMark,
+  MarkdownPlaceholder,
+  MarkdownPreviewRenderer,
+} from './markdown-editor';
 export { renderMarkdown, renderInline, markdownOutline } from './markdown/render';
 export type { OutlineEntry } from './markdown/render';
 export { highlightMarkdown, highlightLine, highlightInline } from './markdown/highlight';

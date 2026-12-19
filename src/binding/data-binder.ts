@@ -758,20 +758,26 @@ function relativeRefreshDelay(date: Date, now: number): number {
   return 60 * 60_000;
 }
 
+/** Longest wait between updates of one element, in ms (so a changed system clock is noticed). */
+const MAX_REFRESH = 60 * 60_000;
+
 /**
- * Keeps every rendered `relative` value current with one shared timer. The
- * timer only runs while there is something to update, waits for the soonest
- * label that can change, drops elements once they leave the document, and
- * catches up as soon as a hidden tab becomes visible again.
+ * Keeps every rendered `relative` value (and `<a-countdown>`) current with one
+ * shared timer. The timer only runs while there is something to update and the
+ * page is visible, waits for the soonest text that can change, drops elements
+ * once they leave the document, and catches up as soon as a hidden tab becomes
+ * visible again.
  */
 export class RelativeTimeTicker {
-  private targets = new Map<Element, { date: Date; locale: string }>();
+  /** Each element, how to update it (returns the ms until its next update), and when that's due. */
+  private targets = new Map<Element, { update: (now: number) => number; due: number }>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** When the pending timer fires (ms since epoch). */
   private due = Infinity;
   private listening = false;
   private readonly onVisibility = (): void => {
     if (document.visibilityState === 'visible') this.tick();
+    else this.clearTimer();
   };
 
   /** Number of elements being kept current. */
@@ -781,8 +787,27 @@ export class RelativeTimeTicker {
 
   /** Keep `target`'s text showing `date` relative to now, in `locale`. Replaces an earlier watch of the same element. */
   watch(target: Element, date: Date, locale: string): void {
-    this.targets.set(target, { date, locale });
-    this.schedule();
+    const update = (now: number): number => {
+      const text = formatRelative(date, locale, now);
+      if (target.textContent !== text) target.textContent = text;
+      return relativeRefreshDelay(date, now);
+    };
+    const now = Date.now();
+    this.targets.set(target, { update, due: now + relativeRefreshDelay(date, now) });
+    this.schedule(now);
+  }
+
+  /**
+   * Keep `target` current with your own `update`, on the same timer. It runs
+   * now, then again after the number of ms it returns (an hour at most).
+   * Replaces an earlier watch of the same element; stop with `unwatch()`.
+   */
+  watchWith(target: Element, update: (now: number) => number): void {
+    const entry = { update, due: Infinity };
+    this.targets.set(target, entry);
+    const now = Date.now();
+    entry.due = now + Math.min(update(now), MAX_REFRESH);
+    this.schedule(now);
   }
 
   /** Stop updating `target`. The timer stops when nothing is left. */
@@ -790,50 +815,57 @@ export class RelativeTimeTicker {
     if (this.targets.delete(target) && this.targets.size === 0) this.stop();
   }
 
-  /** Re-format every watched element now. */
+  /** Update every watched element now. */
   tick(now = Date.now()): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-    for (const [target, { date, locale }] of this.targets) {
-      if (!target.isConnected) {
-        this.targets.delete(target);
-        continue;
-      }
-      const text = formatRelative(date, locale, now);
-      if (target.textContent !== text) target.textContent = text;
-    }
-    if (this.targets.size) this.schedule(now);
-    else this.stop();
+    this.run(now, true);
   }
 
   /** Stop the timer and forget every element. */
   stop(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.clearTimer();
     this.targets.clear();
     if (this.listening) document.removeEventListener('visibilitychange', this.onVisibility);
     this.listening = false;
   }
 
-  private schedule(now = Date.now()): void {
-    if (this.targets.size === 0) return;
-    let delay = Infinity;
-    for (const { date } of this.targets.values()) delay = Math.min(delay, relativeRefreshDelay(date, now));
-    // Keep the pending timer unless a newly watched time needs an earlier refresh.
-    if (this.timer) {
-      if (this.due <= now + delay) return;
-      clearTimeout(this.timer);
+  private run(now: number, all: boolean): void {
+    this.clearTimer();
+    for (const [target, entry] of [...this.targets]) {
+      // An earlier update may have stopped or replaced this one.
+      if (this.targets.get(target) !== entry) continue;
+      if (!target.isConnected) this.targets.delete(target);
+      else if (all || entry.due <= now) entry.due = now + Math.min(entry.update(now), MAX_REFRESH);
     }
-    this.due = now + delay;
-    this.timer = setTimeout(() => this.tick(), delay);
-    if (!this.listening && typeof document !== 'undefined') {
+    if (this.targets.size) this.schedule(now);
+    else this.stop();
+  }
+
+  private clearTimer(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private schedule(now: number): void {
+    if (this.targets.size === 0 || typeof document === 'undefined') return;
+    if (!this.listening) {
       document.addEventListener('visibilitychange', this.onVisibility);
       this.listening = true;
     }
+    // Hidden: wait for visibilitychange, which updates everything at once.
+    if (document.visibilityState === 'hidden') return;
+    let due = Infinity;
+    for (const entry of this.targets.values()) due = Math.min(due, entry.due);
+    // Keep the pending timer unless something needs an earlier refresh.
+    if (this.timer) {
+      if (this.due <= due) return;
+      clearTimeout(this.timer);
+    }
+    this.due = due;
+    this.timer = setTimeout(() => this.run(Date.now(), false), Math.max(0, due - now));
   }
 }
 
-/** The ticker shared by every DataBinder. */
+/** The ticker shared by every DataBinder and `<a-countdown>`. */
 export const relativeTimes = new RelativeTimeTicker();
 
 /** "3 minutes ago", "in 2 days". */

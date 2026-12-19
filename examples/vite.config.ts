@@ -4,7 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import { bootScript, criticalCss, loadTokens, POLYCHROME_RESOLVER_FILE, TOKENS_DIR } from '../scripts/tokens.mjs';
 
 const root = import.meta.dirname;
-const pages = ['directory', 'kanban', 'editor', 'dashboard', 'treasury', 'agora', 'reader', 'signup', 'offline'];
+const pages = ['directory', 'kanban', 'editor', 'dashboard', 'treasury', 'agora', 'reader', 'signup', 'offline', 'forum'];
 
 /** The documentation pages that scripts/build-docs.mjs generated into examples/docs/. */
 function docsPages(dir = resolve(root, 'docs')): string[] {
